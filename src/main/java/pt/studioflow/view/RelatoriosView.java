@@ -145,6 +145,9 @@ public class RelatoriosView extends VerticalLayout {
                 gridLayout.add(criarCardRelatorio("Seguros " + (studioRel != null ? studioRel.getNome() : "do Estúdio"),
                                 "Lista para envio mensal à seguradora.",
                                 VaadinIcon.SHIELD, "warning", e -> abrirRelatorioSeguros()));
+                gridLayout.add(criarCardRelatorio("Dados Pessoais",
+                                "Nome, NIF, morada e contactos de todos os alunos (Excel).",
+                                VaadinIcon.CLIPBOARD_USER, "info", e -> abrirRelatorioDadosPessoais()));
 
                 body.add(gridLayout);
         }
@@ -1135,6 +1138,85 @@ public class RelatoriosView extends VerticalLayout {
 
         private String valorOuTraco(String s) {
                 return s != null && !s.isBlank() ? s : "-";
+        }
+
+        // --- DADOS PESSOAIS DE TODOS OS ALUNOS (EXCEL) ---
+        private void abrirRelatorioDadosPessoais() {
+                pt.studioflow.model.Studio _sDp = pt.studioflow.config.TenantContext.getCurrentStudio();
+                java.text.Collator collator = java.text.Collator.getInstance(new Locale("pt", "PT"));
+                collator.setStrength(java.text.Collator.PRIMARY); // ignora maiúsculas e acentos
+                List<Aluno> todos = (_sDp != null ? alunoRepository.findAllByStudio(_sDp) : alunoRepository.findAll())
+                                .stream()
+                                .sorted(Comparator.comparing(
+                                                (Aluno a) -> a.getNomeCompleto() != null ? a.getNomeCompleto().trim() : "",
+                                                collator))
+                                .collect(Collectors.toList());
+
+                Grid<Aluno> grid = new Grid<>();
+                grid.addThemeVariants(GridVariant.LUMO_COMPACT, GridVariant.LUMO_ROW_STRIPES);
+                grid.addColumn(Aluno::getNomeCompleto).setHeader("Nome").setAutoWidth(true).setFlexGrow(1);
+                grid.addColumn(a -> valorOuVazio(a.getNumeroContribuinte())).setHeader("NIF").setAutoWidth(true);
+                grid.addColumn(a -> valorOuVazio(a.getMorada())).setHeader("Morada").setAutoWidth(true);
+                grid.addColumn(a -> valorOuVazio(a.getLocalidade())).setHeader("Localidade").setAutoWidth(true);
+                grid.addColumn(a -> valorOuVazio(a.getCodigoPostal())).setHeader("Cód. Postal").setAutoWidth(true);
+                grid.addColumn(a -> valorOuVazio(a.getTelemovel())).setHeader("Telemóvel").setAutoWidth(true);
+                grid.addColumn(a -> valorOuVazio(a.getEmail())).setHeader("Email").setAutoWidth(true);
+                grid.addColumn(a -> a.isAtivo() ? "Ativo" : "Inativo").setHeader("Estado").setAutoWidth(true);
+
+                com.vaadin.flow.component.checkbox.Checkbox soAtivos = new com.vaadin.flow.component.checkbox.Checkbox(
+                                "Apenas alunos ativos");
+                Span contador = new Span();
+                Div downloads = new Div();
+
+                Runnable render = () -> {
+                        List<Aluno> lista = soAtivos.getValue()
+                                        ? todos.stream().filter(Aluno::isAtivo).collect(Collectors.toList())
+                                        : todos;
+                        grid.setItems(lista);
+                        contador.setText(lista.size() + " alunos");
+
+                        List<String[]> rows = lista.stream().map(a -> new String[] {
+                                        valorOuVazio(a.getNomeCompleto()),
+                                        valorOuVazio(a.getNumeroContribuinte()),
+                                        valorOuVazio(a.getMorada()),
+                                        valorOuVazio(a.getLocalidade()),
+                                        valorOuVazio(a.getCodigoPostal()),
+                                        valorOuVazio(a.getTelemovel()),
+                                        valorOuVazio(a.getEmail()),
+                                        a.isAtivo() ? "Ativo" : "Inativo" })
+                                        .collect(Collectors.toList());
+                        String[] headers = { "Nome", "NIF", "Morada", "Localidade", "Código Postal", "Telemóvel",
+                                        "Email", "Estado" };
+
+                        downloads.removeAll();
+                        Anchor aXls = new Anchor(gerarExcelGenerico("Dados Pessoais Alunos", LARANJA_DANCE, headers,
+                                        rows), "");
+                        aXls.getElement().setAttribute("download", true);
+                        Button bXls = new Button("Download Excel", VaadinIcon.DOWNLOAD.create());
+                        bXls.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+                        aXls.add(bXls);
+                        downloads.add(aXls);
+                };
+                soAtivos.addValueChangeListener(e -> render.run());
+                render.run();
+
+                HorizontalLayout topo = new HorizontalLayout(soAtivos, contador);
+                topo.setAlignItems(com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment.CENTER);
+
+                Dialog dlg = new Dialog();
+                dlg.setHeaderTitle("Dados Pessoais dos Alunos");
+                dialogRedimensionavel(dlg, "1100px", "650px");
+                VerticalLayout v = new VerticalLayout(topo, grid, downloads);
+                v.setSizeFull();
+                v.setPadding(false);
+                v.expand(grid);
+                dlg.add(v);
+                dlg.getFooter().add(new Button("Fechar", e -> dlg.close()));
+                dlg.open();
+        }
+
+        private String valorOuVazio(String s) {
+                return s != null ? s.trim() : "";
         }
 
         private List<Map<String, Object>> obterDadosDevedores() {
