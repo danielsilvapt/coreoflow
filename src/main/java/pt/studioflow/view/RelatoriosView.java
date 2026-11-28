@@ -148,6 +148,9 @@ public class RelatoriosView extends VerticalLayout {
                 gridLayout.add(criarCardRelatorio("Dados Pessoais",
                                 "Nome, NIF, morada e contactos de todos os alunos (Excel).",
                                 VaadinIcon.CLIPBOARD_USER, "info", e -> abrirRelatorioDadosPessoais()));
+                gridLayout.add(criarCardRelatorio("Estatísticas de Alunos",
+                                "Distribuição por localidade, idade, género, modalidade e mais.",
+                                VaadinIcon.PIE_CHART, "success", e -> abrirRelatorioEstatisticas()));
 
                 body.add(gridLayout);
         }
@@ -1147,6 +1150,9 @@ public class RelatoriosView extends VerticalLayout {
                 collator.setStrength(java.text.Collator.PRIMARY); // ignora maiúsculas e acentos
                 List<Aluno> todos = (_sDp != null ? alunoRepository.findAllByStudio(_sDp) : alunoRepository.findAll())
                                 .stream()
+                                // Ficam de fora os experimentais e as fichas sem dados para além do nome
+                                .filter(a -> a.getStatus() != Aluno.AlunoStatus.EXPERIMENTAL)
+                                .filter(this::temDadosPessoais)
                                 .sorted(Comparator.comparing(
                                                 (Aluno a) -> a.getNomeCompleto() != null ? a.getNomeCompleto().trim() : "",
                                                 collator))
@@ -1217,6 +1223,275 @@ public class RelatoriosView extends VerticalLayout {
 
         private String valorOuVazio(String s) {
                 return s != null ? s.trim() : "";
+        }
+
+        /** true se a ficha tiver pelo menos um dado pessoal além do nome. */
+        private boolean temDadosPessoais(Aluno a) {
+                return java.util.stream.Stream.of(a.getNumeroContribuinte(), a.getMorada(), a.getLocalidade(),
+                                a.getCodigoPostal(), a.getTelemovel(), a.getEmail())
+                                .anyMatch(s -> s != null && !s.isBlank());
+        }
+
+        // --- ESTATÍSTICAS DE ALUNOS (GRÁFICO CIRCULAR) ---
+        private static final String[] CORES_ESTATISTICA = { "#FF8C00", "#2D9CDB", "#27AE60", "#9B51E0",
+                        "#EB5757", "#F2C94C", "#56CCF2", "#6FCF97", "#BB6BD9", "#F2994A", "#828282" };
+        private static final int MAX_FATIAS = 10;
+
+        /** Ordem fixa das faixas etárias (o gráfico não as reordena por número de alunos). */
+        private static final List<String> FAIXAS_ETARIAS = List.of("Até 5 anos", "6 a 9 anos", "10 a 12 anos",
+                        "13 a 17 anos", "18 a 29 anos", "30 a 44 anos", "45 ou mais anos", "Sem data de nascimento");
+
+        /**
+         * Uma distribuição possível: dá a(s) categoria(s) de cada aluno. {@code ordemFixa}
+         * mantém a ordem natural das categorias (ex.: idades) em vez de ordenar por contagem.
+         * {@code multipla} indica que um aluno pode contar em mais do que uma categoria.
+         */
+        private record Distribuicao(String nome, java.util.function.Function<Aluno, List<String>> classificador,
+                        List<String> ordemFixa, boolean multipla) {
+        }
+
+        private void abrirRelatorioEstatisticas() {
+                pt.studioflow.model.Studio _sEst = pt.studioflow.config.TenantContext.getCurrentStudio();
+                List<Aluno> base = (_sEst != null ? alunoRepository.findAllByStudio(_sEst) : alunoRepository.findAll())
+                                .stream()
+                                .filter(a -> a.getStatus() != Aluno.AlunoStatus.EXPERIMENTAL)
+                                .collect(Collectors.toList());
+
+                // Turmas ativas de cada aluno (para modalidade e nº de turmas)
+                Map<Long, List<Turma>> turmasPorAluno = new HashMap<>();
+                for (AlunoTurma at : alunoTurmaRepository.findAll()) {
+                        if (at.getAluno() == null || at.getTurma() == null || !at.getTurma().isAtivo())
+                                continue;
+                        turmasPorAluno.computeIfAbsent(at.getAluno().getId(), k -> new ArrayList<>()).add(at.getTurma());
+                }
+
+                List<Distribuicao> distribuicoes = List.of(
+                                new Distribuicao("Localidade", a -> List.of(valorOuVazio(a.getLocalidade())), null, false),
+                                new Distribuicao("Faixa etária", a -> List.of(faixaEtaria(a.getDataNascimento())),
+                                                FAIXAS_ETARIAS, false),
+                                new Distribuicao("Género", a -> List.of(valorOuVazio(a.getGenero())), null, false),
+                                new Distribuicao("Nacionalidade", a -> List.of(valorOuVazio(a.getNacionalidade())), null,
+                                                false),
+                                new Distribuicao("Modalidade", a -> turmasPorAluno.getOrDefault(a.getId(), List.of())
+                                                .stream()
+                                                .map(t -> t.getModalidade() != null ? valorOuVazio(t.getModalidade().getDescricao())
+                                                                : "")
+                                                .distinct().collect(Collectors.toList()), null, true),
+                                new Distribuicao("Nº de turmas", a -> {
+                                        int n = turmasPorAluno.getOrDefault(a.getId(), List.of()).size();
+                                        return List.of(n == 0 ? "Sem turma" : n == 1 ? "1 turma" : n == 2 ? "2 turmas"
+                                                        : "3 ou mais turmas");
+                                }, List.of("Sem turma", "1 turma", "2 turmas", "3 ou mais turmas"), false),
+                                new Distribuicao("Sócio", a -> List.of(a.isSocio() ? "Sócio" : "Não sócio"), null, false),
+                                new Distribuicao("Seguro desportivo", a -> List.of(valorOuVazio(a.getSeguroDesportivo())),
+                                                null, false),
+                                new Distribuicao("Criança / Adulto", a -> List.of(a.isCrianca() ? "Criança" : "Adulto"),
+                                                null, false));
+
+                ComboBox<Distribuicao> seletor = new ComboBox<>("Distribuição");
+                seletor.setItems(distribuicoes);
+                seletor.setItemLabelGenerator(Distribuicao::nome);
+                seletor.setValue(distribuicoes.get(0));
+                seletor.setAllowCustomValue(false);
+                seletor.setClearButtonVisible(false);
+                seletor.setWidth("240px");
+
+                com.vaadin.flow.component.checkbox.Checkbox incluirInativos = new com.vaadin.flow.component.checkbox.Checkbox(
+                                "Incluir alunos inativos");
+                Span contador = new Span();
+                Span nota = new Span();
+                nota.getStyle().set("font-size", "0.8em").set("color", "var(--lumo-secondary-text-color)");
+                Div graficoHolder = new Div();
+                graficoHolder.setWidthFull();
+                graficoHolder.setHeight("340px");
+
+                long[] totalAtual = { 1 };
+                Grid<Map.Entry<String, Long>> grid = new Grid<>();
+                grid.addThemeVariants(GridVariant.LUMO_COMPACT, GridVariant.LUMO_ROW_STRIPES);
+                com.vaadin.flow.component.grid.Grid.Column<Map.Entry<String, Long>> colCategoria = grid
+                                .addColumn(Map.Entry::getKey).setHeader("Categoria").setFlexGrow(1);
+                grid.addColumn(Map.Entry::getValue).setHeader("Alunos").setAutoWidth(true);
+                grid.addColumn(e -> String.format("%.1f %%", 100.0 * e.getValue() / totalAtual[0]))
+                                .setHeader("% dos alunos").setAutoWidth(true);
+                Div downloads = new Div();
+                downloads.getStyle().set("display", "flex").set("gap", "10px");
+
+                Runnable render = () -> {
+                        Distribuicao dist = seletor.getValue();
+                        List<Aluno> lista = incluirInativos.getValue() ? base
+                                        : base.stream().filter(Aluno::isAtivo).collect(Collectors.toList());
+                        contador.setText(lista.size() + " alunos");
+                        totalAtual[0] = Math.max(1, lista.size());
+                        colCategoria.setHeader(dist.nome());
+                        nota.setText(dist.multipla()
+                                        ? "Um aluno em várias modalidades conta em cada uma delas; as percentagens podem somar mais de 100 %."
+                                        : "");
+                        List<Map.Entry<String, Long>> contagem = contarPorCategoria(lista, dist);
+                        grid.setItems(contagem);
+                        graficoHolder.removeAll();
+                        graficoHolder.add(criarGraficoCircular(contagem, dist.ordemFixa() == null));
+
+                        long total = Math.max(1, lista.size());
+                        List<String[]> rows = contagem.stream().map(e -> new String[] { e.getKey(),
+                                        String.valueOf(e.getValue()),
+                                        String.format("%.1f %%", 100.0 * e.getValue() / total) })
+                                        .collect(Collectors.toList());
+                        rows.add(new String[] { "TOTAL DE ALUNOS", String.valueOf(lista.size()), "" });
+                        String[] headers = { dist.nome(), "Alunos", "% dos alunos" };
+                        String titulo = "Alunos por " + dist.nome();
+                        downloads.removeAll();
+                        Anchor aPdf = new Anchor(gerarPDFGenerico(titulo, LARANJA_DANCE, headers, rows), "");
+                        aPdf.getElement().setAttribute("download", true);
+                        Button bPdf = new Button("Download PDF", VaadinIcon.DOWNLOAD.create());
+                        bPdf.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+                        aPdf.add(bPdf);
+                        Anchor aXls = new Anchor(gerarExcelGenerico(titulo, LARANJA_DANCE, headers, rows), "");
+                        aXls.getElement().setAttribute("download", true);
+                        Button bXls = new Button("Download Excel", VaadinIcon.DOWNLOAD.create());
+                        bXls.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+                        aXls.add(bXls);
+                        downloads.add(aPdf, aXls);
+                };
+                seletor.addValueChangeListener(e -> {
+                        if (e.getValue() != null)
+                                render.run();
+                });
+                incluirInativos.addValueChangeListener(e -> render.run());
+                render.run();
+
+                HorizontalLayout topo = new HorizontalLayout(seletor, incluirInativos, contador);
+                topo.setAlignItems(com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment.BASELINE);
+                topo.getStyle().set("flex-wrap", "wrap");
+
+                Dialog dlg = new Dialog();
+                dlg.setHeaderTitle("Estatísticas de Alunos");
+                dialogRedimensionavel(dlg, "950px", "820px");
+                grid.setMinHeight("200px");
+                VerticalLayout v = new VerticalLayout(topo, graficoHolder, nota, grid, downloads);
+                v.setSizeFull();
+                v.setPadding(false);
+                v.expand(grid);
+                dlg.add(v);
+                dlg.getFooter().add(new Button("Fechar", e -> dlg.close()));
+                dlg.open();
+        }
+
+        /**
+         * Gráfico circular; com {@code agruparResto} as fatias além das {@value #MAX_FATIAS} maiores
+         * juntam-se em "Outras".
+         */
+        private Component criarGraficoCircular(List<Map.Entry<String, Long>> contagem, boolean agruparResto) {
+                List<String> labels = new ArrayList<>();
+                List<Long> valores = new ArrayList<>();
+                long outras = 0;
+                for (int i = 0; i < contagem.size(); i++) {
+                        if (!agruparResto || i < MAX_FATIAS) {
+                                labels.add(contagem.get(i).getKey());
+                                valores.add(contagem.get(i).getValue());
+                        } else {
+                                outras += contagem.get(i).getValue();
+                        }
+                }
+                if (outras > 0) {
+                        labels.add("Outras");
+                        valores.add(outras);
+                }
+                List<String> cores = new ArrayList<>();
+                for (int i = 0; i < labels.size(); i++)
+                        cores.add(CORES_ESTATISTICA[i % CORES_ESTATISTICA.length]);
+
+                Map<String, Object> dataset = new LinkedHashMap<>();
+                dataset.put("data", valores);
+                dataset.put("backgroundColor", cores);
+                dataset.put("borderColor", "#ffffff");
+                dataset.put("borderWidth", 2);
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("labels", labels);
+                data.put("datasets", List.of(dataset));
+                Map<String, Object> legend = new LinkedHashMap<>();
+                legend.put("position", "right");
+                Map<String, Object> plugins = new LinkedHashMap<>();
+                plugins.put("legend", legend);
+                Map<String, Object> options = new LinkedHashMap<>();
+                options.put("responsive", true);
+                options.put("maintainAspectRatio", false);
+                options.put("plugins", plugins);
+                Map<String, Object> config = new LinkedHashMap<>();
+                config.put("type", "pie");
+                config.put("data", data);
+                config.put("options", options);
+                String json;
+                try {
+                        json = new ObjectMapper().writeValueAsString(config);
+                } catch (Exception ex) {
+                        json = "{}";
+                }
+                ChartContainer container = new ChartContainer() {
+                };
+                container.setWidthFull();
+                container.setHeight("340px");
+                container.showChart(json);
+                return container;
+        }
+
+        private String faixaEtaria(LocalDate nasc) {
+                if (nasc == null)
+                        return "Sem data de nascimento";
+                long idade = ChronoUnit.YEARS.between(nasc, LocalDate.now());
+                if (idade <= 5)
+                        return "Até 5 anos";
+                if (idade <= 9)
+                        return "6 a 9 anos";
+                if (idade <= 12)
+                        return "10 a 12 anos";
+                if (idade <= 17)
+                        return "13 a 17 anos";
+                if (idade <= 29)
+                        return "18 a 29 anos";
+                if (idade <= 44)
+                        return "30 a 44 anos";
+                return "45 ou mais anos";
+        }
+
+        /**
+         * Conta alunos por categoria, agrupando grafias diferentes do mesmo valor
+         * (maiúsculas, acentos, espaços) e mostrando a grafia mais usada. Valores vazios
+         * ficam em "Não indicado". Sem ordem fixa, ordena por número de alunos.
+         */
+        private List<Map.Entry<String, Long>> contarPorCategoria(List<Aluno> alunos, Distribuicao dist) {
+                Map<String, Map<String, Long>> grafiasPorChave = new HashMap<>();
+                for (Aluno a : alunos) {
+                        List<String> cats = dist.classificador().apply(a);
+                        if (cats.isEmpty())
+                                cats = List.of("");
+                        for (String c : cats) {
+                                String v = c != null ? c.trim().replaceAll("\\s+", " ") : "";
+                                String chave = v.isEmpty() ? ""
+                                                : java.text.Normalizer.normalize(v, java.text.Normalizer.Form.NFD)
+                                                                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+                                grafiasPorChave.computeIfAbsent(chave, k -> new HashMap<>()).merge(v, 1L, Long::sum);
+                        }
+                }
+                List<Map.Entry<String, Long>> res = new ArrayList<>();
+                for (Map.Entry<String, Map<String, Long>> e : grafiasPorChave.entrySet()) {
+                        long n = e.getValue().values().stream().mapToLong(Long::longValue).sum();
+                        String nome = e.getKey().isEmpty() ? "Não indicado"
+                                        : e.getValue().entrySet().stream().max(Map.Entry.comparingByValue())
+                                                        .map(Map.Entry::getKey).orElse(e.getKey());
+                        res.add(new AbstractMap.SimpleEntry<>(nome, n));
+                }
+                if (dist.ordemFixa() != null) {
+                        res.sort(Comparator.comparingInt((Map.Entry<String, Long> e) -> {
+                                int i = dist.ordemFixa().indexOf(e.getKey());
+                                return i < 0 ? Integer.MAX_VALUE : i;
+                        }));
+                } else {
+                        // "Não indicado" vai sempre para o fim
+                        res.sort(Comparator.comparing((Map.Entry<String, Long> e) -> "Não indicado".equals(e.getKey()))
+                                        .thenComparing(Map.Entry.<String, Long>comparingByValue().reversed())
+                                        .thenComparing(Map.Entry::getKey));
+                }
+                return res;
         }
 
         private List<Map<String, Object>> obterDadosDevedores() {
