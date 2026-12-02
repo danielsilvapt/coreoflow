@@ -373,6 +373,7 @@ public class DashboardView extends Div {
                                 int tAlunos = (int) turmas.stream().filter(t -> t.getProfessor() != null
                                                 && t.getProfessor().getId().equals(profEuId))
                                                 .flatMap(t -> alunoTurmaRepository.findByTurma(t).stream())
+                                                .filter(at -> !at.isPendente())
                                                 .map(AlunoTurma::getAluno)
                                                 .filter(a -> a != null && a.isAtivo()
                                                         && a.getStatus() == Aluno.AlunoStatus.ATIVO
