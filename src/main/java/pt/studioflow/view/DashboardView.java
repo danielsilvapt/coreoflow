@@ -361,13 +361,14 @@ public class DashboardView extends Div {
                                 vBI.setPadding(false);
                                 // Conta cabeças: aluno em várias turmas do professor só conta uma vez.
                                 // Só alunos ativados e confirmados (sem experimentais nem pendentes)
-                                // e com pelo menos uma presença registada numa turma do professor
+                                // e com pelo menos uma presença numa turma do professor este mês
                                 final int META_BONUS_ALUNOS = studio.getMetaBonusAlunos();
                                 Set<Long> idsTurmasProfBI = turmas.stream().filter(t -> t.getProfessor() != null
                                                         && t.getProfessor().getId().equals(profEuId))
                                                 .map(Turma::getId).collect(Collectors.toSet());
                                 Set<Long> alunosComPresencaProf = todasPresencas.stream()
                                                 .filter(p -> p.isPresente() && p.getAluno() != null && p.getTurma() != null
+                                                        && p.getData() != null && YearMonth.from(p.getData()).equals(mesAtual)
                                                         && idsTurmasProfBI.contains(p.getTurma().getId()))
                                                 .map(p -> p.getAluno().getId()).collect(Collectors.toSet());
                                 int tAlunos = (int) turmas.stream().filter(t -> t.getProfessor() != null
