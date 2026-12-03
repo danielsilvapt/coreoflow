@@ -370,7 +370,10 @@ public class VendusApiService {
     // =====================================================================
 
     private static final String WS = "https://www.vendus.pt/ws/v1.1/";
-    final RestTemplate rest = new RestTemplate(); // package-private: testes (MockRestServiceServer)
+    // java.net.http.HttpClient: o HttpURLConnection por omissão do RestTemplate não suporta PATCH
+    // ("I/O error on PATCH request"), usado para atualizar o email do cliente.
+    // package-private: testes (MockRestServiceServer)
+    final RestTemplate rest = new RestTemplate(new org.springframework.http.client.JdkClientHttpRequestFactory());
 
     /** Opção de uma lista do Vendus (método de pagamento, caixa). */
     public record Opcao(String id, String nome) {}
