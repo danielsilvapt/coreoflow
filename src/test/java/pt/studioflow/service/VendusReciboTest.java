@@ -39,6 +39,16 @@ class VendusReciboTest {
         server = MockRestServiceServer.bindTo(vendus.rest).build();
     }
 
+    /** O MockRestServiceServer substitui a fábrica HTTP, por isso valida-se a real à parte. */
+    @Test
+    void fabricaHttpSuportaPatch() throws Exception {
+        VendusApiService novo = new VendusApiService();
+        assertThat(novo.rest.getRequestFactory())
+                .isInstanceOf(org.springframework.http.client.JdkClientHttpRequestFactory.class);
+        // HttpURLConnection lançava ProtocolException aqui; o HttpClient do JDK aceita PATCH.
+        novo.rest.getRequestFactory().createRequest(java.net.URI.create(WS + "clients/1"), HttpMethod.PATCH);
+    }
+
     @Test
     void clienteInexistenteECriadoComEmailEEnvioDeFaturas() {
         server.expect(requestTo(WS + "clients/?fiscal_id=123456789"))
