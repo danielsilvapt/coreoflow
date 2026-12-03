@@ -57,6 +57,39 @@ class AulaExperimentalServiceTest {
     }
 
     @Test
+    void mesmoNomeIgnoraAcentosMaiusculasENomesDoMeio() {
+        assertThat(AulaExperimentalService.mesmoNome("Maria  Conceição Silva", "maria conceicao silva")).isTrue();
+        assertThat(AulaExperimentalService.mesmoNome("Maria Silva", "Maria João Silva")).isTrue();
+        assertThat(AulaExperimentalService.mesmoNome("Ana Ferreira", "Rita Ferreira")).isFalse();
+        assertThat(AulaExperimentalService.mesmoNome("Maria", "Maria Silva")).isFalse();
+        assertThat(AulaExperimentalService.mesmoNome(null, "Maria")).isFalse();
+    }
+
+    @Test
+    void mesmoContactoPorTelemovelOuEmail() {
+        assertThat(AulaExperimentalService.mesmoContacto("+351 912 345 678", null, "912345678", null)).isTrue();
+        assertThat(AulaExperimentalService.mesmoContacto(null, "A@B.pt ", null, "a@b.pt")).isTrue();
+        assertThat(AulaExperimentalService.mesmoContacto("912345678", "a@b.pt", "913000000", "c@d.pt")).isFalse();
+        assertThat(AulaExperimentalService.mesmoContacto(null, null, null, null)).isFalse();
+    }
+
+    @Test
+    void maeEFilhaComOMesmoEmailNaoSaoOMesmoAluno() {
+        AlunoRepository alunos = mock(AlunoRepository.class);
+        AulaExperimentalService s = new AulaExperimentalService(mock(AulaExperimentalRepository.class),
+                aulaRepository, mock(TurmaRepository.class), alunos, mock(AlunoTurmaRepository.class),
+                interrupcaoRepository, mock(EmailService.class));
+        Studio studio = new Studio();
+        pt.studioflow.model.Aluno mae = new pt.studioflow.model.Aluno();
+        mae.setNomeCompleto("Ana Ferreira");
+        mae.setEmail("mae@exemplo.pt");
+        when(alunos.findAllByStudio(studio)).thenReturn(List.of(mae));
+
+        assertThat(s.procurarAluno(studio, "Rita Ferreira", null, "mae@exemplo.pt")).isEmpty();
+        assertThat(s.procurarAluno(studio, "ana ferreira", null, "mae@exemplo.pt")).containsSame(mae);
+    }
+
+    @Test
     void turmaSemHorarioNaoTemSessoes() {
         Turma turma = new Turma();
         when(aulaRepository.findByTurma(turma)).thenReturn(List.of());
