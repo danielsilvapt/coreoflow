@@ -159,15 +159,21 @@ public class AulaExperimentalService {
         String tel = limpar(p.telemovel());
         String email = limpar(p.email());
 
-        if (tel != null && repository.existsByTurmaAndDataAndTelemovelAndEstado(turma, p.sessao().data(), tel,
-                AulaExperimental.Estado.MARCADA)) {
-            throw new IllegalArgumentException("Já existe uma aula experimental marcada para este contacto nesta sessão.");
+        // Pais e filhos (ou irmãos) partilham muitas vezes o mesmo telemóvel/email: só é
+        // duplicado se for a mesma pessoa (mesmo contacto e mesmo nome) na mesma sessão.
+        String nome = p.nome().trim();
+        boolean duplicada = repository.findByTurmaAndDataAndEstado(turma, p.sessao().data(),
+                AulaExperimental.Estado.MARCADA).stream()
+                .anyMatch(ae -> mesmoContacto(tel, email, ae.getTelemovel(), ae.getEmail())
+                        && mesmoNome(nome, ae.getNomeCompleto()));
+        if (duplicada) {
+            throw new IllegalArgumentException("Já existe uma aula experimental marcada para esta pessoa nesta sessão.");
         }
 
-        Aluno aluno = procurarAluno(studio, tel, email).orElse(null);
+        Aluno aluno = procurarAluno(studio, nome, tel, email).orElse(null);
         if (aluno == null) {
             aluno = new Aluno();
-            aluno.setNomeCompleto(p.nome().trim());
+            aluno.setNomeCompleto(nome);
             aluno.setTelemovel(tel);
             aluno.setEmail(email);
             aluno.setStatus(Aluno.AlunoStatus.EXPERIMENTAL);
@@ -194,7 +200,7 @@ public class AulaExperimentalService {
         ae.setData(p.sessao().data());
         ae.setHoraInicio(p.sessao().horaInicio());
         ae.setHoraFim(p.sessao().horaFim());
-        ae.setNomeCompleto(p.nome().trim());
+        ae.setNomeCompleto(nome);
         ae.setTelemovel(tel);
         ae.setEmail(email);
         ae.setOrigem(p.origem() != null ? p.origem() : AulaExperimental.Origem.OUTRO);
@@ -260,13 +266,42 @@ public class AulaExperimentalService {
                 LocalDate.now());
     }
 
-    private Optional<Aluno> procurarAluno(Studio studio, String tel, String email) {
-        String telDigitos = tel != null ? tel.replaceAll("\\D", "") : null;
+    /**
+     * Aluno já existente no estúdio com o mesmo contacto <b>e</b> o mesmo nome. Só o
+     * contacto não chega: a mãe que marca para a filha usa o seu telemóvel/email.
+     */
+    Optional<Aluno> procurarAluno(Studio studio, String nome, String tel, String email) {
         return alunoRepository.findAllByStudio(studio).stream()
-                .filter(a -> (telDigitos != null && telDigitos.length() >= 9 && a.getTelemovel() != null
-                        && a.getTelemovel().replaceAll("\\D", "").endsWith(telDigitos.substring(telDigitos.length() - 9)))
-                        || (email != null && email.equalsIgnoreCase(a.getEmail())))
+                .filter(a -> mesmoContacto(tel, email, a.getTelemovel(), a.getEmail()))
+                .filter(a -> mesmoNome(nome, a.getNomeCompleto()))
                 .findFirst();
+    }
+
+    /** Mesmo telemóvel (últimos 9 dígitos) ou mesmo email. */
+    static boolean mesmoContacto(String tel1, String email1, String tel2, String email2) {
+        String d1 = tel1 != null ? tel1.replaceAll("\\D", "") : "";
+        String d2 = tel2 != null ? tel2.replaceAll("\\D", "") : "";
+        if (d1.length() >= 9 && d2.length() >= 9 && d1.endsWith(d2.substring(d2.length() - 9))) return true;
+        return email1 != null && !email1.isBlank() && email2 != null && email1.trim().equalsIgnoreCase(email2.trim());
+    }
+
+    /**
+     * Mesmo nome, ignorando maiúsculas, acentos e espaços. Aceita também o mesmo
+     * primeiro e último nome ("Maria Silva" = "Maria João Silva").
+     */
+    static boolean mesmoNome(String n1, String n2) {
+        String[] a = normalizarNome(n1);
+        String[] b = normalizarNome(n2);
+        if (a.length == 0 || b.length == 0) return false;
+        if (String.join(" ", a).equals(String.join(" ", b))) return true;
+        return a.length > 1 && b.length > 1 && a[0].equals(b[0]) && a[a.length - 1].equals(b[b.length - 1]);
+    }
+
+    private static String[] normalizarNome(String n) {
+        if (n == null || n.isBlank()) return new String[0];
+        String s = java.text.Normalizer.normalize(n, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).trim();
+        return s.split("\\s+");
     }
 
     /**
