@@ -21,8 +21,7 @@ public interface AulaExperimentalRepository extends JpaRepository<AulaExperiment
 
     long countByStudioAndEstadoAndDataGreaterThanEqual(Studio studio, AulaExperimental.Estado estado, LocalDate data);
 
-    boolean existsByTurmaAndDataAndTelemovelAndEstado(Turma turma, LocalDate data, String telemovel,
-            AulaExperimental.Estado estado);
+    List<AulaExperimental> findByTurmaAndDataAndEstado(Turma turma, LocalDate data, AulaExperimental.Estado estado);
 
     @org.springframework.transaction.annotation.Transactional
     void deleteByTurma(Turma turma);
