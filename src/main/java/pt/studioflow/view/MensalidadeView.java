@@ -85,6 +85,9 @@ public class MensalidadeView extends VerticalLayout {
     // aqui ficam as partes (uma por turma) de cada linha, indexadas pelo id da linha.
     private java.util.Map<Long, List<Mensalidade>> pacotes = new java.util.HashMap<>();
 
+    // Recibos Mollie de mensalidades pagas no portal: id da mensalidade → referência do recibo.
+    private java.util.Map<Long, String> recibosOnline = java.util.Map.of();
+
     public MensalidadeView(MensalidadeRepository mensalidadeRepository,
             TurmaRepository turmaRepository,
             VendusApiService vendusService,
@@ -437,7 +440,12 @@ public class MensalidadeView extends VerticalLayout {
         HorizontalLayout layout = new HorizontalLayout();
         layout.setSpacing(true);
 
-        Button btnVendus = ViewUtils.botaoAcao(VaadinIcon.CASH, "btn-vendus", "Faturar", e -> confirmarFaturacao(m));
+        pt.studioflow.model.Studio studio = TenantContext.getCurrentStudio();
+        boolean documentosVendus = studio != null && studio.isVendusReciboMollieAtivo();
+        // Com os documentos Vendus ativos, a linha mostra o recibo/fatura (PDF) ou permite emiti-lo;
+        // o botão "Faturar" antigo fica só para os restantes estúdios.
+        Component btnVendus = documentosVendus ? acaoDocumentoVendus(m, studio)
+                : ViewUtils.botaoAcao(VaadinIcon.CASH, "btn-vendus", "Faturar", e -> confirmarFaturacao(m));
 
         boolean temObs = m.getObservacoes() != null && !m.getObservacoes().isBlank();
         Button btnObs = ViewUtils.botaoAcao(temObs ? VaadinIcon.NOTEBOOK : VaadinIcon.EDIT, "btn-obs", "Observações", e -> {
@@ -489,6 +497,8 @@ public class MensalidadeView extends VerticalLayout {
         listaMensalidades = studio != null
                 ? mensalidadeRepository.findAllByStudio(studio)
                 : mensalidadeRepository.findAll();
+        recibosOnline = studio != null && studio.isVendusReciboMollieAtivo()
+                ? reciboVendusService.recibosOnlinePorMensalidade(studio) : java.util.Map.of();
         aplicarFiltros();
     }
 
@@ -787,6 +797,35 @@ public class MensalidadeView extends VerticalLayout {
         }
     }
 
+    /** PDF do recibo/fatura da mensalidade; ou, paga sem recibo, botão para o emitir. */
+    private Component acaoDocumentoVendus(Mensalidade m, pt.studioflow.model.Studio studio) {
+        List<Mensalidade> partes = partes(m);
+        String recibo = partes.stream().map(Mensalidade::getVendusRecibo)
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        String fatura = partes.stream().map(Mensalidade::getVendusFatura)
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        String numero = recibo != null ? recibo : fatura;
+        if (numero != null) {
+            return VendusPdf.link(reciboVendusService, studio,
+                    () -> reciboVendusService.referenciaMensalidade(studio, numero), numero);
+        }
+        String online = partes.stream().map(p -> recibosOnline.get(p.getId()))
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        if (online != null) {
+            return VendusPdf.link(reciboVendusService, studio, online, "Recibo do pagamento online");
+        }
+        boolean paga = partes.stream().allMatch(p -> p.getEstado() == EstadoMensalidade.PAGO);
+        boolean pagaOnline = partes.stream().anyMatch(p -> p.getObservacoes() != null
+                && p.getObservacoes().contains(pt.studioflow.service.PagamentoOnlineService.OBS_PAGO_ONLINE));
+        if (paga && !pagaOnline) {
+            return ViewUtils.botaoAcao(VaadinIcon.FILE_ADD, "btn-vendus", "Emitir recibo",
+                    e -> perguntarReciboVendus(m, partes));
+        }
+        Span vazio = new Span();
+        vazio.setWidth("var(--lumo-size-m)");
+        return vazio;
+    }
+
     private void abrirDialogoDocumentoVendus(Mensalidade m, List<Mensalidade> docs,
             ReciboVendusService.TipoDocumento tipo, String referencia, String numeroFatura) {
         pt.studioflow.model.Studio studio = TenantContext.getCurrentStudio();
@@ -838,10 +877,19 @@ public class MensalidadeView extends VerticalLayout {
                     comPagamento ? metodo.getValue().id() : null, numeroFatura);
             dialog.close();
             if (r.ok()) {
+                java.time.LocalDateTime agora = java.time.LocalDateTime.now();
                 docs.forEach(d -> {
-                    if (tipo == ReciboVendusService.TipoDocumento.FATURA) d.setVendusFatura(r.numero());
-                    else d.setVendusRecibo(r.numero());
-                    if (tipo == ReciboVendusService.TipoDocumento.FATURA_RECIBO) d.setVendusFatura(r.numero());
+                    if (tipo == ReciboVendusService.TipoDocumento.FATURA) {
+                        d.setVendusFatura(r.numero());
+                        d.setVendusFaturaData(agora);
+                    } else {
+                        d.setVendusRecibo(r.numero());
+                        d.setVendusReciboData(agora);
+                    }
+                    if (tipo == ReciboVendusService.TipoDocumento.FATURA_RECIBO) {
+                        d.setVendusFatura(r.numero());
+                        d.setVendusFaturaData(agora);
+                    }
                 });
                 mensalidadeRepository.saveAll(docs);
                 Notification.show(tipo.nome() + " " + r.numero() + " emitida no Vendus.", 5000,

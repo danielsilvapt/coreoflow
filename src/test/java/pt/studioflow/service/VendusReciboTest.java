@@ -173,6 +173,39 @@ class VendusReciboTest {
     }
 
     @Test
+    void pdfEmBinario() {
+        byte[] pdf = "%PDF-1.4 teste".getBytes();
+        server.expect(requestTo(WS + "documents/123.pdf"))
+                .andExpect(header("Authorization", "Basic a2V5Og=="))
+                .andRespond(withSuccess(pdf, MediaType.APPLICATION_PDF));
+
+        assertThat(vendus.documentoPdf("key", "123")).isEqualTo(pdf);
+    }
+
+    @Test
+    void pdfEmBase64NoJson() {
+        byte[] pdf = "%PDF-1.4 teste".getBytes();
+        String b64 = java.util.Base64.getEncoder().encodeToString(pdf);
+        server.expect(requestTo(WS + "documents/123.pdf"))
+                .andRespond(withSuccess("{\"output_data\":\"" + b64 + "\"}", MediaType.APPLICATION_JSON));
+
+        assertThat(vendus.documentoPdf("key", "123")).isEqualTo(pdf);
+    }
+
+    @Test
+    void referenciaDoDocumentoDaMensalidade() {
+        pt.studioflow.model.Mensalidade a = new pt.studioflow.model.Mensalidade();
+        pt.studioflow.model.Mensalidade b = new pt.studioflow.model.Mensalidade();
+        org.springframework.test.util.ReflectionTestUtils.setField(a, "id", 12L);
+        org.springframework.test.util.ReflectionTestUtils.setField(b, "id", 9L);
+        assertThat(ReciboVendusService.referenciaMensalidade("FR 01P2026/7", java.util.List.of(a, b)))
+                .isEqualTo("CF-MR-9");
+        assertThat(ReciboVendusService.referenciaMensalidade("FT 01P2026/2", java.util.List.of(a, b)))
+                .isEqualTo("CF-MF-9");
+        assertThat(ReciboVendusService.tipoDoNumero("RG 01P2026/1")).isEqualTo("RG");
+    }
+
+    @Test
     void numerarioEOMetodoDeTipoNU() {
         server.expect(requestTo(WS + "documents/paymentmethods/?per_page=100"))
                 .andRespond(withSuccess("[{\"id\":2,\"title\":\"Multibanco\",\"type\":\"CD\",\"status\":\"on\"},"

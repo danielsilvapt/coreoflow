@@ -632,6 +632,46 @@ public class VendusApiService {
         return new Documento(texto(r.get("id")), numero);
     }
 
+    /**
+     * PDF de um documento: "To obtain a pdf version, just add .pdf extension to the document's id"
+     * (API Vendus). Aceita a resposta em binário ou em JSON com {@code output_data} (base64 ou URL).
+     */
+    @SuppressWarnings("unchecked")
+    public byte[] documentoPdf(String apiKey, String documentoId) {
+        HttpHeaders h = new HttpHeaders();
+        h.setBasicAuth(apiKey, "");
+        h.setAccept(List.of(MediaType.APPLICATION_PDF, MediaType.APPLICATION_JSON, MediaType.ALL));
+        byte[] corpo;
+        try {
+            corpo = rest.exchange(WS + "documents/" + documentoId + ".pdf", HttpMethod.GET, new HttpEntity<>(h),
+                    byte[].class).getBody();
+        } catch (HttpClientErrorException e) {
+            throw new VendusException(mensagemErro(e));
+        }
+        if (corpo == null || corpo.length == 0) throw new VendusException("Vendus devolveu um PDF vazio.");
+        if (ePdf(corpo)) return corpo;
+        try {
+            Map<String, Object> m = new com.fasterxml.jackson.databind.ObjectMapper().readValue(corpo, Map.class);
+            String dados = texto(m.get("output_data"));
+            if (dados != null && dados.startsWith("http")) {
+                byte[] pdf = rest.getForObject(java.net.URI.create(dados), byte[].class);
+                if (pdf != null && ePdf(pdf)) return pdf;
+            } else if (dados != null) {
+                byte[] pdf = java.util.Base64.getMimeDecoder().decode(dados);
+                if (ePdf(pdf)) return pdf;
+            }
+        } catch (VendusException e) {
+            throw e;
+        } catch (Exception ignorado) {
+            // resposta inesperada: cai no erro abaixo
+        }
+        throw new VendusException("Resposta do Vendus não é um PDF.");
+    }
+
+    private static boolean ePdf(byte[] b) {
+        return b.length > 4 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F';
+    }
+
     /** Métodos de pagamento ativos e, entre eles, o de numerário (tipo NU), se houver. */
     public record MetodosPagamento(List<Opcao> ativos, String numerarioId) {}
 
