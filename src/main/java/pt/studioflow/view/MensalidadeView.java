@@ -46,6 +46,7 @@ import pt.studioflow.model.Turma;
 import pt.studioflow.repository.MensalidadeRepository;
 import pt.studioflow.repository.TurmaRepository;
 import pt.studioflow.service.TocOnlineApiService;
+import pt.studioflow.service.ReciboVendusService;
 import pt.studioflow.service.VendusApiService;
 
 @Route(value = "mensalidade", layout = MainLayout.class)
@@ -57,6 +58,7 @@ public class MensalidadeView extends VerticalLayout {
     private final TurmaRepository turmaRepository;
     private final VendusApiService vendusService;
     private final TocOnlineApiService tocOnlineService;
+    private final ReciboVendusService reciboVendusService;
 
     private final Grid<Mensalidade> grid = new Grid<>(Mensalidade.class, false);
     private List<Mensalidade> listaMensalidades = new ArrayList<>();
@@ -88,13 +90,15 @@ public class MensalidadeView extends VerticalLayout {
             VendusApiService vendusService,
             TocOnlineApiService tocOnlineService,
             pt.studioflow.config.MensalidadeConfig mensalidadeConfig,
-            pt.studioflow.service.MensalidadeService mensalidadeService) {
+            pt.studioflow.service.MensalidadeService mensalidadeService,
+            ReciboVendusService reciboVendusService) {
         this.mensalidadeRepository = mensalidadeRepository;
         this.turmaRepository = turmaRepository;
         this.vendusService = vendusService;
         this.tocOnlineService = tocOnlineService;
         this.mensalidadeConfig = mensalidadeConfig;
         this.mensalidadeService = mensalidadeService;
+        this.reciboVendusService = reciboVendusService;
 
         setSizeFull();
         setPadding(false);
@@ -393,18 +397,27 @@ public class MensalidadeView extends VerticalLayout {
 
             // Modelo por aulas/semana: o mês é um pacote único, pagar uma parte paga as restantes
             // (incluindo partes que os filtros atuais escondem).
-            int outrasPagas = mensalidadeService.marcarPacoteDoMesComoPago(m,
+            List<Mensalidade> outrasPagas = mensalidadeService.marcarPacoteDoMesComoPagoLista(m,
                     pt.studioflow.config.TenantContext.getCurrentStudio());
-            if (outrasPagas > 0) {
-                Notification.show("Também marcadas como pagas " + outrasPagas
+            if (!outrasPagas.isEmpty()) {
+                Notification.show("Também marcadas como pagas " + outrasPagas.size()
                         + " outra(s) mensalidade(s) de " + m.getAluno().getNomeCompleto() + " neste mês.")
                         .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
             }
 
-            // Faturação automática: ao passar para FATURADO, emite uma fatura (do pacote inteiro)
-            // no programa configurado (se ativo)
-            if (novoEstado == EstadoMensalidade.FATURADO) {
-                pt.studioflow.model.Studio s = pt.studioflow.config.TenantContext.getCurrentStudio();
+            pt.studioflow.model.Studio s = pt.studioflow.config.TenantContext.getCurrentStudio();
+            // Documentos Vendus (estúdios com a emissão de recibos Vendus ativa): pergunta se emite
+            // a Fatura ao passar a Faturado, e o Recibo/Fatura-Recibo ao passar a Pago.
+            boolean documentosVendus = s != null && s.isVendusReciboMollieAtivo();
+            if (documentosVendus && novoEstado == EstadoMensalidade.FATURADO) {
+                perguntarFaturaVendus(m, partes);
+            } else if (documentosVendus && novoEstado == EstadoMensalidade.PAGO) {
+                List<Mensalidade> pagas = new ArrayList<>(partes);
+                pagas.addAll(outrasPagas);
+                perguntarReciboVendus(m, pagas);
+            } else if (novoEstado == EstadoMensalidade.FATURADO) {
+                // Faturação automática: ao passar para FATURADO, emite uma fatura (do pacote inteiro)
+                // no programa configurado (se ativo)
                 if (s != null && s.isFaturacaoAutomatica()) {
                     if (s.isProgramaFaturacaoTocOnline() && s.isTocOnlineLigado()) {
                         tentarFaturacaoAutomaticaTocOnline(m, s);
@@ -718,6 +731,129 @@ public class MensalidadeView extends VerticalLayout {
             case "Em Dívida" -> "EM_DIVIDA";
             default -> "";
         };
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Documentos Vendus de mensalidades marcadas à mão (ex.: pagas em numerário)
+    // ---------------------------------------------------------------------------------------
+
+    private static long idBase(List<Mensalidade> ms) {
+        return ms.stream().mapToLong(Mensalidade::getId).min().orElse(0);
+    }
+
+    private static java.math.BigDecimal total(List<Mensalidade> ms) {
+        return java.math.BigDecimal.valueOf(arred(ms.stream().mapToDouble(Mensalidade::getValor).sum()));
+    }
+
+    private static String tituloMensalidade(Mensalidade m) {
+        return "Mensalidade " + m.getMes().getDisplayName(TextStyle.FULL, new Locale("pt", "PT")) + " "
+                + m.getAno() + " - " + m.getAluno().getNomeCompleto();
+    }
+
+    /** Ao passar a Faturado: pergunta se emite a Fatura (FT) no Vendus. */
+    private void perguntarFaturaVendus(Mensalidade m, List<Mensalidade> partes) {
+        String jaEmitida = partes.stream().map(Mensalidade::getVendusFatura)
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        if (jaEmitida != null) {
+            Notification.show("Fatura " + jaEmitida + " já emitida para esta mensalidade.");
+            return;
+        }
+        abrirDialogoDocumentoVendus(m, partes, ReciboVendusService.TipoDocumento.FATURA,
+                "CF-MF-" + idBase(partes), null);
+    }
+
+    /**
+     * Ao passar a Pago: se a mensalidade já tem Fatura, pergunta se emite o Recibo que a liquida;
+     * senão pergunta se emite uma Fatura-Recibo.
+     */
+    private void perguntarReciboVendus(Mensalidade m, List<Mensalidade> pagas) {
+        String jaEmitido = pagas.stream().map(Mensalidade::getVendusRecibo)
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        if (jaEmitido != null) {
+            Notification.show("Recibo " + jaEmitido + " já emitido para esta mensalidade.");
+            return;
+        }
+        String fatura = pagas.stream().map(Mensalidade::getVendusFatura)
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        if (fatura != null) {
+            // O recibo liquida só a fatura: conta as mensalidades que ela incluiu.
+            List<Mensalidade> daFatura = pagas.stream().filter(p -> fatura.equals(p.getVendusFatura())).toList();
+            abrirDialogoDocumentoVendus(m, daFatura, ReciboVendusService.TipoDocumento.RECIBO,
+                    "CF-MR-" + idBase(daFatura), fatura);
+        } else {
+            abrirDialogoDocumentoVendus(m, pagas, ReciboVendusService.TipoDocumento.FATURA_RECIBO,
+                    "CF-MR-" + idBase(pagas), null);
+        }
+    }
+
+    private void abrirDialogoDocumentoVendus(Mensalidade m, List<Mensalidade> docs,
+            ReciboVendusService.TipoDocumento tipo, String referencia, String numeroFatura) {
+        pt.studioflow.model.Studio studio = TenantContext.getCurrentStudio();
+        java.math.BigDecimal valor = total(docs);
+        if (studio == null || valor.signum() <= 0) return;
+        boolean comPagamento = tipo != ReciboVendusService.TipoDocumento.FATURA;
+
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle("Enviar " + tipo.nome() + "?");
+        VerticalLayout corpo = new VerticalLayout();
+        corpo.setPadding(false);
+        String texto = "Emitir no Vendus " + (tipo == ReciboVendusService.TipoDocumento.FATURA ? "uma " : "")
+                + tipo.nome() + " de " + String.format("%.2f€", valor) + " para "
+                + m.getAluno().getNomeCompleto()
+                + (numeroFatura != null ? " (liquida a " + numeroFatura + ")" : "")
+                + "? O Vendus envia-a por email ao cliente.";
+        corpo.add(new Span(texto));
+
+        Button sim = new Button("Sim");
+        Select<VendusApiService.Opcao> metodo = new Select<>();
+        if (comPagamento) {
+            metodo.setLabel("Método de pagamento");
+            metodo.setItemLabelGenerator(VendusApiService.Opcao::nome);
+            metodo.setWidthFull();
+            try {
+                VendusApiService.MetodosPagamento mp = vendusService.metodosPagamentoAtivos(
+                        studio.getVendusApiKey().trim());
+                metodo.setItems(mp.ativos());
+                mp.ativos().stream()
+                        .filter(o -> o.id().equals(mp.numerarioId() != null ? mp.numerarioId()
+                                : studio.getVendusMetodoPagamentoId()))
+                        .findFirst().ifPresent(metodo::setValue);
+            } catch (Exception ex) {
+                sim.setEnabled(false);
+                corpo.add(new Span("Não foi possível obter os métodos de pagamento do Vendus: " + ex.getMessage()));
+            }
+            corpo.add(metodo);
+        }
+        dialog.add(corpo);
+
+        sim.addClickListener(ev -> {
+            if (comPagamento && metodo.getValue() == null) {
+                Notification.show("Escolhe o método de pagamento.", 3000, Notification.Position.MIDDLE)
+                        .addThemeVariants(NotificationVariant.LUMO_ERROR);
+                return;
+            }
+            ReciboVendusService.ResultadoDocumento r = reciboVendusService.emitirMensalidade(studio,
+                    m.getAluno(), tipo, tituloMensalidade(m), valor, referencia,
+                    comPagamento ? metodo.getValue().id() : null, numeroFatura);
+            dialog.close();
+            if (r.ok()) {
+                docs.forEach(d -> {
+                    if (tipo == ReciboVendusService.TipoDocumento.FATURA) d.setVendusFatura(r.numero());
+                    else d.setVendusRecibo(r.numero());
+                    if (tipo == ReciboVendusService.TipoDocumento.FATURA_RECIBO) d.setVendusFatura(r.numero());
+                });
+                mensalidadeRepository.saveAll(docs);
+                Notification.show(tipo.nome() + " " + r.numero() + " emitida no Vendus.", 5000,
+                        Notification.Position.BOTTOM_START).addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+                updateList();
+            } else {
+                Notification.show("Falha ao emitir " + tipo.nome() + " no Vendus: " + r.erro(), 8000,
+                        Notification.Position.MIDDLE).addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
+        });
+        sim.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SUCCESS);
+        dialog.getFooter().add(new Button("Não", e -> dialog.close()), sim);
+        dialog.open();
     }
 
     private void tentarFaturacaoAutomatica(Mensalidade m) {

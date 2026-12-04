@@ -165,6 +165,59 @@ public class ReciboVendusService {
         }
     }
 
+    /** Documento a emitir para uma mensalidade marcada à mão (ex.: pagamento em numerário). */
+    public enum TipoDocumento {
+        FATURA("Fatura"), FATURA_RECIBO("Fatura-Recibo"), RECIBO("Recibo");
+
+        private final String nome;
+        TipoDocumento(String nome) { this.nome = nome; }
+        public String nome() { return nome; }
+    }
+
+    public record ResultadoDocumento(String numero, String erro) {
+        public boolean ok() { return numero != null; }
+    }
+
+    /**
+     * Emite no Vendus o documento de uma mensalidade: Fatura (ao passar a Faturado), Fatura-Recibo
+     * (paga sem fatura prévia) ou Recibo da {@code numeroFatura} já emitida. Usa a mesma
+     * configuração (caixa, IVA, modo de testes) do recibo Mollie; o método de pagamento é o
+     * escolhido pelo utilizador. Sem duplicados: se já existe um documento com a
+     * {@code referencia}, devolve-o.
+     */
+    public ResultadoDocumento emitirMensalidade(Studio studio, Aluno aluno, TipoDocumento tipo, String titulo,
+            BigDecimal valor, String referencia, String metodoPagamentoId, String numeroFatura) {
+        if (studio == null || studio.getVendusApiKey() == null || studio.getVendusApiKey().isBlank()) {
+            return new ResultadoDocumento(null, "Vendus não configurado neste estúdio.");
+        }
+        if (valor == null || valor.signum() <= 0) {
+            return new ResultadoDocumento(null, "Sem valor a faturar.");
+        }
+        String apiKey = studio.getVendusApiKey().trim();
+        boolean testes = studio.isVendusModoTestes();
+        try {
+            var existente = vendusApiService.documentoPorReferencia(apiKey, referencia, testes);
+            if (existente.isPresent()) {
+                return new ResultadoDocumento(existente.get().numero(), null);
+            }
+            String clienteId = vendusApiService.obterOuCriarCliente(apiKey, dadosFaturacao(aluno));
+            VendusApiService.Documento doc = switch (tipo) {
+                case FATURA -> vendusApiService.emitirFatura(apiKey, clienteId, titulo, valor,
+                        studio.getVendusRegisterId(), studio.getVendusTaxa(), studio.getVendusIsencao(),
+                        referencia, testes);
+                case FATURA_RECIBO -> vendusApiService.emitirFaturaRecibo(apiKey, clienteId, titulo, valor,
+                        metodoPagamentoId, studio.getVendusRegisterId(), studio.getVendusTaxa(),
+                        studio.getVendusIsencao(), referencia, testes);
+                case RECIBO -> vendusApiService.emitirRecibo(apiKey, clienteId, numeroFatura, valor,
+                        metodoPagamentoId, studio.getVendusRegisterId(), referencia, testes);
+            };
+            return new ResultadoDocumento(doc.numero(), null);
+        } catch (Exception e) {
+            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            return new ResultadoDocumento(null, msg.length() > 1000 ? msg.substring(0, 1000) : msg);
+        }
+    }
+
     /**
      * Quem fica na fatura: num aluno menor com encarregado de educação, o encarregado (é quem
      * paga e quem deduz no IRS); senão o próprio aluno. Morada é sempre a do aluno.

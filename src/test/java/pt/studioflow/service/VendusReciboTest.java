@@ -138,6 +138,55 @@ class VendusReciboTest {
     }
 
     @Test
+    void faturaNaoLevaPagamento() {
+        server.expect(requestTo(WS + "documents/"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.type").value("FT"))
+                .andExpect(jsonPath("$.items[0].gross_price").value("40.00"))
+                .andExpect(jsonPath("$.payments").doesNotExist())
+                .andExpect(jsonPath("$.external_reference").value("CF-MF-5"))
+                .andRespond(withSuccess("{\"id\":\"1\",\"number\":\"FT 01P2026/3\"}", MediaType.APPLICATION_JSON));
+
+        var doc = vendus.emitirFatura("key", "555", "Mensalidade dezembro 2026", new BigDecimal("40"),
+                null, "NOR", null, "CF-MF-5", false);
+
+        assertThat(doc.numero()).isEqualTo("FT 01P2026/3");
+        server.verify();
+    }
+
+    @Test
+    void reciboLiquidaAFaturaSemItens() {
+        server.expect(requestTo(WS + "documents/"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.type").value("RG"))
+                .andExpect(jsonPath("$.invoices[0].document_number").value("FT 01P2026/3"))
+                .andExpect(jsonPath("$.payments[0].id").value("4"))
+                .andExpect(jsonPath("$.payments[0].amount").value("40.00"))
+                .andExpect(jsonPath("$.items").doesNotExist())
+                .andRespond(withSuccess("{\"id\":\"2\",\"number\":\"RG 01P2026/1\"}", MediaType.APPLICATION_JSON));
+
+        var doc = vendus.emitirRecibo("key", "555", "FT 01P2026/3", new BigDecimal("40"), "4", null,
+                "CF-MR-5", false);
+
+        assertThat(doc.numero()).isEqualTo("RG 01P2026/1");
+        server.verify();
+    }
+
+    @Test
+    void numerarioEOMetodoDeTipoNU() {
+        server.expect(requestTo(WS + "documents/paymentmethods/?per_page=100"))
+                .andRespond(withSuccess("[{\"id\":2,\"title\":\"Multibanco\",\"type\":\"CD\",\"status\":\"on\"},"
+                        + "{\"id\":3,\"title\":\"Dinheiro antigo\",\"type\":\"NU\",\"status\":\"off\"},"
+                        + "{\"id\":4,\"title\":\"Numerário\",\"type\":\"NU\",\"status\":\"on\"}]",
+                        MediaType.APPLICATION_JSON));
+
+        var mp = vendus.metodosPagamentoAtivos("key");
+
+        assertThat(mp.numerarioId()).isEqualTo("4");
+        assertThat(mp.ativos()).extracting(VendusApiService.Opcao::id).containsExactly("2", "4");
+    }
+
+    @Test
     void semTaxaConfiguradaUsaAPredefinidaDaConta() {
         // Métodos como os do Studyo Nazaré: sem "Mollie" → primeiro eletrónico (Multibanco).
         server.expect(requestTo(WS + "documents/paymentmethods/?per_page=100"))

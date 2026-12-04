@@ -310,8 +310,13 @@ public class MensalidadeService {
      */
     @Transactional
     public int marcarPacoteDoMesComoPago(Mensalidade paga, pt.studioflow.model.Studio studio) {
+        return marcarPacoteDoMesComoPagoLista(paga, studio).size();
+    }
+
+    /** Como {@link #marcarPacoteDoMesComoPago}, mas devolve as mensalidades que passaram a pagas. */
+    public List<Mensalidade> marcarPacoteDoMesComoPagoLista(Mensalidade paga, pt.studioflow.model.Studio studio) {
         if (studio == null || !studio.isModeloPacote() || paga.getEstado() != EstadoMensalidade.PAGO) {
-            return 0;
+            return List.of();
         }
         Aluno aluno = paga.getAluno();
         List<Mensalidade> outras = mensalidadeRepository.findByAlunoAndAnoAndMes(aluno, paga.getAno(), paga.getMes())
@@ -327,7 +332,7 @@ public class MensalidadeService {
             }
         });
         mensalidadeRepository.saveAll(outras);
-        return outras.size();
+        return outras;
     }
 
     /** Observação que marca as mensalidades oferecidas na inscrição. */
