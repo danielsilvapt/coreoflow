@@ -37,6 +37,11 @@ public interface CompraCreditoRepository extends JpaRepository<CompraCredito, Lo
     List<CompraCredito> findByEstadoPagamentoAndMolliePaymentIdIsNotNullAndVendusDocumentoIsNullAndDataCompraAfter(
             pt.studioflow.model.EstadoPagamentoCredito estado, java.time.LocalDateTime desde);
 
+    /** Compras com recibo Vendus emitido ou falhado (ecrã Recibos). */
+    @Query("SELECT c FROM CompraCredito c JOIN FETCH c.aluno "
+            + "WHERE c.studio = :studio AND (c.vendusDocumento IS NOT NULL OR c.vendusErro IS NOT NULL)")
+    List<CompraCredito> comDocumentoVendus(@Param("studio") Studio studio);
+
     @Transactional
     void deleteByAluno(Aluno aluno);
 

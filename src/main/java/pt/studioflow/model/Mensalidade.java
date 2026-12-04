@@ -46,6 +46,16 @@ public class Mensalidade {
     @Column(name = "vendus_recibo", length = 60)
     private String vendusRecibo;
 
+    @Column(name = "vendus_fatura_data")
+    private java.time.LocalDateTime vendusFaturaData;
+
+    @Column(name = "vendus_recibo_data")
+    private java.time.LocalDateTime vendusReciboData;
+
+    public java.time.LocalDateTime getVendusFaturaData() { return vendusFaturaData; }
+    public void setVendusFaturaData(java.time.LocalDateTime v) { this.vendusFaturaData = v; }
+    public java.time.LocalDateTime getVendusReciboData() { return vendusReciboData; }
+    public void setVendusReciboData(java.time.LocalDateTime v) { this.vendusReciboData = v; }
     public String getVendusFatura() { return vendusFatura; }
     public void setVendusFatura(String v) { this.vendusFatura = v; }
     public String getVendusRecibo() { return vendusRecibo; }

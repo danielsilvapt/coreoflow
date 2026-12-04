@@ -53,4 +53,14 @@ public interface MensalidadeRepository extends JpaRepository<Mensalidade, Long> 
     java.util.List<Mensalidade> findAllByStudio(Studio studio);
     java.util.List<Mensalidade> findByAlunoAndStudio(pt.studioflow.model.Aluno aluno, Studio studio);
 
+    /** Mensalidades com documento Vendus (ecrã Recibos). */
+    @Query("SELECT m FROM Mensalidade m JOIN FETCH m.aluno JOIN FETCH m.turma "
+            + "WHERE m.studio = :studio AND (m.vendusFatura IS NOT NULL OR m.vendusRecibo IS NOT NULL)")
+    List<Mensalidade> comDocumentoVendus(@Param("studio") Studio studio);
+
+    /** Mensalidades de um documento Vendus (o mesmo número pode estar em várias partes do pacote). */
+    @Query("SELECT m FROM Mensalidade m WHERE m.studio = :studio "
+            + "AND (m.vendusFatura = :numero OR m.vendusRecibo = :numero)")
+    List<Mensalidade> doDocumentoVendus(@Param("studio") Studio studio, @Param("numero") String numero);
+
 }
