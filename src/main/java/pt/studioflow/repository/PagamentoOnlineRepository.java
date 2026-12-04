@@ -28,6 +28,12 @@ public interface PagamentoOnlineRepository extends JpaRepository<PagamentoOnline
     List<PagamentoOnline> findByEstadoAndVendusDocumentoIsNullAndDataPagamentoAfter(
             EstadoPagamentoCredito estado, LocalDateTime desde);
 
+    /** Pagamentos com recibo Vendus emitido ou falhado (ecrã Recibos). */
+    @org.springframework.data.jpa.repository.Query("SELECT p FROM PagamentoOnline p JOIN FETCH p.aluno "
+            + "WHERE p.studio = :studio AND (p.vendusDocumento IS NOT NULL OR p.vendusErro IS NOT NULL)")
+    List<PagamentoOnline> comDocumentoVendus(
+            @org.springframework.data.repository.query.Param("studio") pt.studioflow.model.Studio studio);
+
     @Transactional
     void deleteByAluno(Aluno aluno);
 }
