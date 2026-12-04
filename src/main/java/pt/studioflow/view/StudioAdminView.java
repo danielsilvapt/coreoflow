@@ -657,8 +657,19 @@ public class StudioAdminView extends VerticalLayout {
         Checkbox vendusTestes = new Checkbox("Modo de testes (documentos sem validade fiscal)");
         vendusTestes.setValue(studio.isVendusModoTestes());
 
+        // Mensalidades marcadas à mão (ex.: pagas em numerário)
+        com.vaadin.flow.component.radiobutton.RadioButtonGroup<Boolean> vendusFluxoManual =
+                new com.vaadin.flow.component.radiobutton.RadioButtonGroup<>("Mensalidades marcadas à mão");
+        vendusFluxoManual.setItems(false, true);
+        vendusFluxoManual.setItemLabelGenerator(v -> v
+                ? "Fatura ao passar a Faturado e Recibo ao passar a Pago"
+                : "Só Fatura-Recibo ao passar a Pago");
+        vendusFluxoManual.setValue(studio.isVendusFaturaAntesRecibo());
+        vendusFluxoManual.setHelperText("Em ambos os casos pergunta-se antes de emitir.");
+
         VerticalLayout vendusReciboDetalhes = new VerticalLayout(
-                grelha(vendusMetodo, vendusCaixa, vendusTaxa, vendusIsencao), vendusCarregar, vendusTestes);
+                grelha(vendusMetodo, vendusCaixa, vendusTaxa, vendusIsencao), vendusCarregar, vendusTestes,
+                vendusFluxoManual);
         vendusReciboDetalhes.setPadding(false);
         vendusReciboDetalhes.setVisible(vendusRecibo.getValue());
         vendusRecibo.addValueChangeListener(e -> vendusReciboDetalhes.setVisible(e.getValue()));
@@ -932,6 +943,7 @@ public class StudioAdminView extends VerticalLayout {
             studio.setVendusIsencao("ISE".equals(vendusTaxa.getValue()) && !vendusIsencao.getValue().isBlank()
                     ? vendusIsencao.getValue().trim().toUpperCase() : null);
             studio.setVendusModoTestes(vendusTestes.getValue());
+            studio.setVendusFaturaAntesRecibo(Boolean.TRUE.equals(vendusFluxoManual.getValue()));
             studio.setProgramaFaturacao(programaFaturacao.getValue());
             studio.setTocOnlineClientId(tocClientId.getValue().trim());
             studio.setTocOnlineClientSecret(tocClientSecret.getValue().trim());
