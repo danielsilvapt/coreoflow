@@ -38,6 +38,19 @@ public class Mensalidade {
 
     private String observacoes;
 
+    /** Fatura (FT) emitida no Vendus para esta mensalidade, ex.: "FT 01P2026/3". Nula = nenhuma. */
+    @Column(name = "vendus_fatura", length = 60)
+    private String vendusFatura;
+
+    /** Fatura-Recibo (FR) ou Recibo (RG) emitido no Vendus quando foi paga. Nulo = nenhum. */
+    @Column(name = "vendus_recibo", length = 60)
+    private String vendusRecibo;
+
+    public String getVendusFatura() { return vendusFatura; }
+    public void setVendusFatura(String v) { this.vendusFatura = v; }
+    public String getVendusRecibo() { return vendusRecibo; }
+    public void setVendusRecibo(String v) { this.vendusRecibo = v; }
+
     public Mensalidade() {
     }
 
