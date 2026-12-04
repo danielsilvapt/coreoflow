@@ -558,38 +558,89 @@ public class VendusApiService {
     public Documento emitirFaturaRecibo(String apiKey, String clienteId, String titulo, java.math.BigDecimal valor,
             String metodoPagamentoId, String registerId, String taxa, String isencao, String referencia,
             boolean testes) {
-        String preco = valor.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+        Map<String, Object> corpo = corpoDocumento("FR", clienteId, registerId, referencia, testes);
+        corpo.put("items", List.of(itemServico(titulo, valor, taxa, isencao)));
+        corpo.put("payments", List.of(pagamento(apiKey, metodoPagamentoId, valor)));
+        return emitirDocumento(apiKey, corpo);
+    }
+
+    /** Emite uma Fatura (FT) por pagar, com uma linha de serviço (paga-se depois com um recibo). */
+    public Documento emitirFatura(String apiKey, String clienteId, String titulo, java.math.BigDecimal valor,
+            String registerId, String taxa, String isencao, String referencia, boolean testes) {
+        Map<String, Object> corpo = corpoDocumento("FT", clienteId, registerId, referencia, testes);
+        corpo.put("items", List.of(itemServico(titulo, valor, taxa, isencao)));
+        return emitirDocumento(apiKey, corpo);
+    }
+
+    /**
+     * Emite um Recibo (RG) que liquida a fatura {@code numeroFatura} (ex.: "FT 01P2026/3"). Segundo a
+     * API do Vendus, um RG leva {@code invoices} (pelo {@code document_number}) e {@code payments}, sem {@code items}.
+     */
+    public Documento emitirRecibo(String apiKey, String clienteId, String numeroFatura, java.math.BigDecimal valor,
+            String metodoPagamentoId, String registerId, String referencia, boolean testes) {
+        Map<String, Object> corpo = corpoDocumento("RG", clienteId, registerId, referencia, testes);
+        corpo.put("invoices", List.of(Map.of("document_number", numeroFatura)));
+        corpo.put("payments", List.of(pagamento(apiKey, metodoPagamentoId, valor)));
+        return emitirDocumento(apiKey, corpo);
+    }
+
+    private static String preco(java.math.BigDecimal valor) {
+        return valor.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private static Map<String, Object> itemServico(String titulo, java.math.BigDecimal valor, String taxa,
+            String isencao) {
         Map<String, Object> item = new java.util.LinkedHashMap<>();
         item.put("reference", "COREOFLOW-SERV");
         item.put("title", titulo.length() > 150 ? titulo.substring(0, 150) : titulo);
         item.put("qty", 1);
-        item.put("gross_price", preco);
+        item.put("gross_price", preco(valor));
         item.put("type_id", "S");
         if (taxa != null && !taxa.isBlank()) {
             item.put("tax_id", taxa);
             if ("ISE".equals(taxa) && isencao != null && !isencao.isBlank()) item.put("tax_exemption", isencao);
         }
+        return item;
+    }
 
+    private Map<String, Object> pagamento(String apiKey, String metodoPagamentoId, java.math.BigDecimal valor) {
         // O Vendus exige o id do método em cada pagamento (erro P004 sem ele): sem método
-        // configurado no estúdio, escolhe-se um da conta.
+        // indicado, escolhe-se um da conta.
         String metodo = metodoPagamentoId != null && !metodoPagamentoId.isBlank()
                 ? metodoPagamentoId : metodoPagamentoPredefinido(apiKey);
         Map<String, Object> pagamento = new java.util.LinkedHashMap<>();
         pagamento.put("id", metodo);
-        pagamento.put("amount", preco);
+        pagamento.put("amount", preco(valor));
+        return pagamento;
+    }
 
+    private static Map<String, Object> corpoDocumento(String tipo, String clienteId, String registerId,
+            String referencia, boolean testes) {
         Map<String, Object> corpo = new java.util.LinkedHashMap<>();
-        corpo.put("type", "FR");
+        corpo.put("type", tipo);
         corpo.put("mode", testes ? "tests" : "normal");
         if (registerId != null && !registerId.isBlank()) corpo.put("register_id", registerId);
         corpo.put("client", Map.of("id", clienteId));
-        corpo.put("items", List.of(item));
-        corpo.put("payments", List.of(pagamento));
         corpo.put("external_reference", referencia);
+        return corpo;
+    }
 
+    private Documento emitirDocumento(String apiKey, Map<String, Object> corpo) {
         Map<String, Object> r = enviar(apiKey, HttpMethod.POST, "documents/", corpo);
         String numero = texto(r.get("number"));
         if (numero == null) throw new VendusException("Vendus não devolveu o número do documento.");
         return new Documento(texto(r.get("id")), numero);
+    }
+
+    /** Métodos de pagamento ativos e, entre eles, o de numerário (tipo NU), se houver. */
+    public record MetodosPagamento(List<Opcao> ativos, String numerarioId) {}
+
+    public MetodosPagamento metodosPagamentoAtivos(String apiKey) {
+        List<Map<String, Object>> ativos = getLista(apiKey, "documents/paymentmethods/", Map.of("per_page", "100"))
+                .stream().filter(m -> !"off".equals(texto(m.get("status")))).toList();
+        String numerario = ativos.stream().filter(m -> "NU".equals(texto(m.get("type"))))
+                .map(m -> texto(m.get("id"))).findFirst().orElse(null);
+        return new MetodosPagamento(ativos.stream().map(m -> new Opcao(texto(m.get("id")), nomeDe(m))).toList(),
+                numerario);
     }
 }
