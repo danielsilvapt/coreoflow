@@ -382,6 +382,14 @@ public class Studio {
     @Column(name = "vendus_modo_testes")
     private Boolean vendusModoTestes = false;
 
+    /**
+     * Documentos Vendus das mensalidades marcadas à mão: {@code true} = Fatura ao passar a
+     * Faturado e Recibo ao passar a Pago; {@code false} (por omissão) = só Fatura-Recibo ao
+     * passar a Pago.
+     */
+    @Column(name = "vendus_fatura_antes_recibo")
+    private Boolean vendusFaturaAntesRecibo = false;
+
     /** Chave API Mollie para pagamentos online (inscrições, renovações, mensalidades, aulas avulso). Nulo = Mollie desligado, cai em "pagar no estúdio". */
     @Column(name = "mollie_api_key")
     private String mollieApiKey;
@@ -647,6 +655,8 @@ public class Studio {
     public String getVendusIsencao() { return vendusIsencao; }
     public void setVendusIsencao(String v) { this.vendusIsencao = v; }
     public boolean isVendusModoTestes() { return Boolean.TRUE.equals(vendusModoTestes); }
+    public boolean isVendusFaturaAntesRecibo() { return Boolean.TRUE.equals(vendusFaturaAntesRecibo); }
+    public void setVendusFaturaAntesRecibo(boolean v) { this.vendusFaturaAntesRecibo = v; }
     public void setVendusModoTestes(boolean v) { this.vendusModoTestes = v; }
 
     public String getMollieApiKey() { return mollieApiKey; }

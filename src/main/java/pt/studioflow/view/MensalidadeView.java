@@ -406,11 +406,12 @@ public class MensalidadeView extends VerticalLayout {
             }
 
             pt.studioflow.model.Studio s = pt.studioflow.config.TenantContext.getCurrentStudio();
-            // Documentos Vendus (estúdios com a emissão de recibos Vendus ativa): pergunta se emite
-            // a Fatura ao passar a Faturado, e o Recibo/Fatura-Recibo ao passar a Pago.
+            // Documentos Vendus (estúdios com a emissão de recibos Vendus ativa): ao passar a Pago
+            // pergunta se emite o Recibo/Fatura-Recibo; se o estúdio usa fatura antes do recibo,
+            // ao passar a Faturado pergunta se emite a Fatura (senão não faz nada).
             boolean documentosVendus = s != null && s.isVendusReciboMollieAtivo();
             if (documentosVendus && novoEstado == EstadoMensalidade.FATURADO) {
-                perguntarFaturaVendus(m, partes);
+                if (s.isVendusFaturaAntesRecibo()) perguntarFaturaVendus(m, partes);
             } else if (documentosVendus && novoEstado == EstadoMensalidade.PAGO) {
                 List<Mensalidade> pagas = new ArrayList<>(partes);
                 pagas.addAll(outrasPagas);
