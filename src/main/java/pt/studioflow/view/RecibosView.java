@@ -128,7 +128,7 @@ public class RecibosView extends VerticalLayout {
         mes.setItems(meses);
         mes.setItemLabelGenerator(o -> o instanceof Month m ? capitalizar(m.getDisplayName(TextStyle.FULL, PT)) : TODOS);
         mes.setValue(LocalDate.now().getMonth());
-        ano.setValue(LocalDate.now().getYear());
+        // O ano é preenchido em carregar(), com os anos que têm documentos.
 
         tipo.setItems(TODOS, "FR", "RG", "FT");
         tipo.setItemLabelGenerator(t -> switch (t) {
