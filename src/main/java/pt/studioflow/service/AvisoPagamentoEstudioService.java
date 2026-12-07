@@ -125,6 +125,21 @@ public class AvisoPagamentoEstudioService {
     }
 
     /**
+     * Envia (ou reenvia) o aviso de uma fatura gravada ao email de contacto do seu
+     * estúdio e regista a data de envio. Lança exceção se o estúdio não tiver email
+     * ou o envio falhar.
+     */
+    public FaturaStudio enviarAviso(FaturaStudio fatura) throws Exception {
+        String email = fatura.getStudio().getEmailContacto();
+        if (email == null || email.isBlank()) {
+            throw new IllegalStateException("O estúdio " + fatura.getStudio().getNome() + " não tem email de contacto.");
+        }
+        enviar(fatura, email.trim(), true);
+        fatura.setAvisoEnviadoEm(LocalDateTime.now(LISBOA));
+        return faturaRepo.save(fatura);
+    }
+
+    /**
      * Envia o aviso de uma fatura como exemplo: o assunto leva "[EXEMPLO]", não há
      * Bcc e a fatura não é alterada (nem precisa de estar gravada).
      */
