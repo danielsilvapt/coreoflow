@@ -16,15 +16,17 @@ import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.router.PageTitle;
 import com.vaadin.flow.router.Route;
 import jakarta.annotation.security.RolesAllowed;
-import pt.studioflow.model.Aluno;
 import pt.studioflow.model.FaturaStudio;
 import pt.studioflow.model.Studio;
 import pt.studioflow.repository.AlunoRepository;
 import pt.studioflow.repository.FaturaStudioRepository;
 import pt.studioflow.repository.StudioRepository;
+import pt.studioflow.service.AvisoPagamentoEstudioService;
 
 import java.time.LocalDate;
 import java.time.Month;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.format.TextStyle;
 import java.util.List;
 import java.util.Locale;
@@ -37,14 +39,17 @@ public class BillingView extends VerticalLayout {
     private final FaturaStudioRepository faturaRepo;
     private final StudioRepository studioRepo;
     private final AlunoRepository alunoRepo;
+    private final AvisoPagamentoEstudioService avisoPagamento;
     private Grid<FaturaStudio> grid;
 
     public BillingView(FaturaStudioRepository faturaRepo,
                        StudioRepository studioRepo,
-                       AlunoRepository alunoRepo) {
+                       AlunoRepository alunoRepo,
+                       AvisoPagamentoEstudioService avisoPagamento) {
         this.faturaRepo = faturaRepo;
         this.studioRepo = studioRepo;
         this.alunoRepo = alunoRepo;
+        this.avisoPagamento = avisoPagamento;
 
         setSizeFull();
         setPadding(false);
@@ -73,7 +78,25 @@ public class BillingView extends VerticalLayout {
         gerarMes.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         gerarMes.getStyle().set("background-color", "#2B3A6B");
 
-        add(titulo, resumo, gerarMes, new H3("Histórico de Faturas"), criarGrid());
+        Button enviarAvisos = new Button("Enviar Avisos de Pagamento", VaadinIcon.ENVELOPE.create(),
+                e -> enviarAvisos());
+        enviarAvisos.getElement().setAttribute("title",
+                "Gera as faturas do mês que faltem e envia o aviso (valor + prazo dia 10 + IBAN) "
+                + "aos estúdios ainda não avisados. Corre sozinho todos os dias 5 às 9h.");
+
+        com.vaadin.flow.component.textfield.EmailField emailExemplo =
+                new com.vaadin.flow.component.textfield.EmailField();
+        emailExemplo.setPlaceholder("email para o exemplo");
+        emailExemplo.setValue("dfc.daniel@gmail.com");
+        Button enviarExemplo = new Button("Enviar Exemplo", VaadinIcon.PAPERPLANE.create(),
+                e -> enviarExemplo(emailExemplo.getValue()));
+        enviarExemplo.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+
+        HorizontalLayout acoes = new HorizontalLayout(gerarMes, enviarAvisos, emailExemplo, enviarExemplo);
+        acoes.setAlignItems(FlexComponent.Alignment.BASELINE);
+        acoes.getStyle().set("flex-wrap", "wrap");
+
+        add(titulo, resumo, acoes, new H3("Histórico de Faturas"), criarGrid());
         atualizar();
     }
 
@@ -118,40 +141,68 @@ public class BillingView extends VerticalLayout {
             return b;
         }).setHeader("Estado").setAutoWidth(true);
 
+        grid.addColumn(f -> pt.studioflow.util.DataUtil.formatar(f.getDataVencimento()))
+                .setHeader("Vencimento").setAutoWidth(true);
+        grid.addColumn(f -> f.getAvisoEnviadoEm() != null
+                ? pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm()) : "—")
+                .setHeader("Aviso enviado").setAutoWidth(true);
+
         return grid;
     }
 
+    private static final ZoneId LISBOA = ZoneId.of("Europe/Lisbon");
+
     private void gerarFaturasMesAtual() {
-        int ano = LocalDate.now().getYear();
-        int mes = LocalDate.now().getMonthValue();
+        YearMonth periodo = YearMonth.now(LISBOA);
         int geradas = 0;
 
         for (Studio studio : studioRepo.findAll().stream().filter(Studio::isAtivo).toList()) {
             if (studio.getPlano() == null) continue;
             // Não gerar se já existe para este mês
-            if (faturaRepo.findByStudioAndAnoAndMes(studio, ano, mes).isPresent()) continue;
-
-            int alunosAtivos = (int) alunoRepo.findAllByStudio(studio).stream()
-                    .filter(a -> a.getStatus() == Aluno.AlunoStatus.ATIVO).count();
-
-            FaturaStudio fatura = new FaturaStudio();
-            fatura.setStudio(studio);
-            fatura.setPlano(studio.getPlano());
-            fatura.setAno(ano);
-            fatura.setMes(mes);
-            fatura.setValor(studio.getPlano().getPrecoMensal());
-            fatura.setAlunosAtivos(alunosAtivos);
-            fatura.setDataEmissao(LocalDate.now());
-            fatura.setDataVencimento(LocalDate.now().plusDays(15));
-            faturaRepo.save(fatura);
+            if (faturaRepo.findByStudioAndAnoAndMes(studio, periodo.getYear(), periodo.getMonthValue()).isPresent()) continue;
+            faturaRepo.save(avisoPagamento.novaFatura(studio, periodo));
             geradas++;
         }
 
         atualizar();
         Notification.show(geradas > 0
-                ? "Geradas " + geradas + " faturas para " + Month.of(mes).getDisplayName(TextStyle.FULL, new Locale("pt")) + " " + ano
+                ? "Geradas " + geradas + " faturas para " + periodo.getMonth().getDisplayName(TextStyle.FULL, new Locale("pt")) + " " + periodo.getYear()
                 : "Todos os estúdios com plano já têm fatura para este mês")
                 .addThemeVariants(geradas > 0 ? NotificationVariant.LUMO_SUCCESS : NotificationVariant.LUMO_CONTRAST);
+    }
+
+    private void enviarAvisos() {
+        AvisoPagamentoEstudioService.Resultado r = avisoPagamento.gerarEEnviar(YearMonth.now(LISBOA));
+        atualizar();
+        Notification.show(r.avisosEnviados() + " avisos enviados, " + r.faturasCriadas() + " faturas criadas"
+                + (r.falhas() > 0 ? ", " + r.falhas() + " falhas (ver logs)" : ""))
+                .addThemeVariants(r.falhas() > 0 ? NotificationVariant.LUMO_ERROR : NotificationVariant.LUMO_SUCCESS);
+    }
+
+    /** Envia para o email indicado o aviso de um estúdio com plano, sem gravar nem alterar faturas. */
+    private void enviarExemplo(String para) {
+        if (para == null || para.isBlank()) {
+            Notification.show("Indique o email para o exemplo").addThemeVariants(NotificationVariant.LUMO_ERROR);
+            return;
+        }
+        YearMonth periodo = YearMonth.now(LISBOA);
+        Studio studio = studioRepo.findAll().stream()
+                .filter(s -> s.isAtivo() && s.getPlano() != null)
+                .reduce((a, b) -> b) // o último criado: os primeiros costumam ser de teste
+                .orElse(null);
+        if (studio == null) {
+            Notification.show("Nenhum estúdio ativo com plano").addThemeVariants(NotificationVariant.LUMO_ERROR);
+            return;
+        }
+        try {
+            FaturaStudio f = faturaRepo.findByStudioAndAnoAndMes(studio, periodo.getYear(), periodo.getMonthValue())
+                    .orElseGet(() -> avisoPagamento.novaFatura(studio, periodo));
+            avisoPagamento.enviarExemplo(f, para.trim());
+            Notification.show("Exemplo (" + studio.getNome() + ") enviado para " + para.trim())
+                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+        } catch (Exception ex) {
+            Notification.show("Falha ao enviar: " + ex.getMessage()).addThemeVariants(NotificationVariant.LUMO_ERROR);
+        }
     }
 
     private void atualizar() {

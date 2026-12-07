@@ -46,6 +46,10 @@ public class FaturaStudio {
     @Column(nullable = false)
     private Estado estado = Estado.PENDENTE;
 
+    /** Quando foi enviado o aviso de pagamento ao estúdio (nulo = ainda não enviado). */
+    @Column(name = "aviso_enviado_em")
+    private java.time.LocalDateTime avisoEnviadoEm;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public Studio getStudio() { return studio; }
@@ -68,4 +72,6 @@ public class FaturaStudio {
     public void setDataPagamento(LocalDate dataPagamento) { this.dataPagamento = dataPagamento; }
     public Estado getEstado() { return estado; }
     public void setEstado(Estado estado) { this.estado = estado; }
+    public java.time.LocalDateTime getAvisoEnviadoEm() { return avisoEnviadoEm; }
+    public void setAvisoEnviadoEm(java.time.LocalDateTime avisoEnviadoEm) { this.avisoEnviadoEm = avisoEnviadoEm; }
 }

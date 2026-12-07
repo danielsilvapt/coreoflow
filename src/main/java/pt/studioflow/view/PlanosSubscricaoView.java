@@ -171,7 +171,8 @@ public class PlanosSubscricaoView extends VerticalLayout {
 
         ComboBox<Studio> studioCombo = new ComboBox<>("Estúdio");
         studioCombo.setItems(studioRepo.findAll().stream().filter(Studio::isAtivo).toList());
-        studioCombo.setItemLabelGenerator(Studio::getNome);
+        studioCombo.setItemLabelGenerator(st -> st.getNome()
+                + (st.getPlano() != null ? " (" + st.getPlano().getNome() + ")" : ""));
         studioCombo.setWidthFull();
 
         Button guardar = new Button("Atribuir", e -> {
@@ -186,8 +187,25 @@ public class PlanosSubscricaoView extends VerticalLayout {
         });
         guardar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
 
+        // Sem plano = o estúdio deixa de ter faturas e avisos de pagamento da plataforma.
+        Button retirar = new Button("Retirar plano", e -> {
+            Studio s = studioCombo.getValue();
+            if (s == null) { Notification.show("Seleciona um estúdio"); return; }
+            if (s.getPlano() == null || !s.getPlano().getId().equals(plano.getId())) {
+                Notification.show(s.getNome() + " não está no plano " + plano.getNome());
+                return;
+            }
+            s.setPlano(null);
+            studioRepo.save(s);
+            atualizar();
+            dialog.close();
+            Notification.show("Plano retirado a " + s.getNome() + " — deixa de receber avisos de pagamento")
+                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+        });
+        retirar.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
+
         dialog.add(studioCombo);
-        dialog.getFooter().add(new Button("Cancelar", e -> dialog.close()), guardar);
+        dialog.getFooter().add(retirar, new Button("Cancelar", e -> dialog.close()), guardar);
         dialog.open();
     }
 
