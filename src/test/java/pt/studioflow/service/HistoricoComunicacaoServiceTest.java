@@ -108,6 +108,36 @@ class HistoricoComunicacaoServiceTest {
     }
 
     @Test
+    void copiaIndividualDeEnvioParaListaLigaAoRegisto() throws Exception {
+        RegistoEmail r = enviar("Ensaio geral", "<base-777@coreoflow.me>",
+                new HistoricoComunicacaoService.Destinatario("Maria", "maria@mail.com"),
+                new HistoricoComunicacaoService.Destinatario("Rui", "rui@mail.com"));
+
+        service.processarEventoBrevo(evento("delivered", "rui@mail.com", "<base-777.2@coreoflow.me>", null, null));
+
+        assertThat(estadoDe(r, "rui@mail.com")).isEqualTo(EstadoEntrega.ENTREGUE);
+        assertThat(estadoDe(r, "maria@mail.com")).isEqualTo(EstadoEntrega.PENDENTE);
+        assertThat(HistoricoComunicacaoService.idBaseDeCopia("abc.12@coreoflow.me")).isEqualTo("abc@coreoflow.me");
+        assertThat(HistoricoComunicacaoService.idBaseDeCopia("abc@coreoflow.me")).isNull();
+    }
+
+    @Test
+    void recusadosPeloSmtpFicamComErro() {
+        RegistoEmail r = new RegistoEmail();
+        r.setData(LocalDateTime.now());
+        r.setStudioId(7L);
+        r.setUtilizador("ana");
+        r.setAssunto("Aviso");
+        r.setEstado(RegistoEmail.Estado.ENVIADO);
+        service.gravar(r, List.of(new HistoricoComunicacaoService.Destinatario("Maria", "maria@mail.com"),
+                new HistoricoComunicacaoService.Destinatario("Rui", "Rui@Mail.com")), List.of("rui@mail.com"));
+
+        assertThat(estadoDe(r, "rui@mail.com")).isEqualTo(EstadoEntrega.ERRO);
+        assertThat(estadoDe(r, "maria@mail.com")).isEqualTo(EstadoEntrega.PENDENTE);
+        assertThat(registoRepo.findById(r.getId()).orElseThrow().getNumFalhados()).isEqualTo(1);
+    }
+
+    @Test
     void aceitaNomesDeEventosEmSnakeECamelCase() {
         assertThat(HistoricoComunicacaoService.mapearEvento("soft_bounce")).isEqualTo(EstadoEntrega.DEVOLVIDO_TEMP);
         assertThat(HistoricoComunicacaoService.mapearEvento("softBounces")).isEqualTo(EstadoEntrega.DEVOLVIDO_TEMP);
