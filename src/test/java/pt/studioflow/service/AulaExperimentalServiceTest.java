@@ -20,10 +20,40 @@ class AulaExperimentalServiceTest {
 
     private final AulaRepository aulaRepository = mock(AulaRepository.class);
     private final InterrupcaoLetivaRepository interrupcaoRepository = mock(InterrupcaoLetivaRepository.class);
+    private final AulaExperimentalRepository aeRepository = mock(AulaExperimentalRepository.class);
+    private final AlunoRemocaoService alunoRemocaoService = mock(AlunoRemocaoService.class);
     private final AulaExperimentalService service = new AulaExperimentalService(
-            mock(AulaExperimentalRepository.class), aulaRepository, mock(TurmaRepository.class),
+            aeRepository, aulaRepository, mock(TurmaRepository.class),
             mock(AlunoRepository.class), mock(AlunoTurmaRepository.class), interrupcaoRepository,
-            mock(EmailService.class));
+            mock(EmailService.class), alunoRemocaoService);
+
+    private pt.studioflow.model.AulaExperimental marcacaoDeExperimental() {
+        pt.studioflow.model.Aluno aluno = new pt.studioflow.model.Aluno();
+        aluno.setId(7L);
+        aluno.setStatus(pt.studioflow.model.Aluno.AlunoStatus.EXPERIMENTAL);
+        pt.studioflow.model.AulaExperimental ae = new pt.studioflow.model.AulaExperimental();
+        ae.setId(3L);
+        ae.setAluno(aluno);
+        when(aeRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+        return ae;
+    }
+
+    @Test
+    void faltouApagaOAlunoExperimental() {
+        var ae = marcacaoDeExperimental();
+        var r = service.mudarEstado(ae, pt.studioflow.model.AulaExperimental.Estado.FALTOU);
+        org.mockito.Mockito.verify(alunoRemocaoService).eliminarExperimental(7L);
+        org.junit.jupiter.api.Assertions.assertNull(r.getAluno());
+    }
+
+    @Test
+    void faltouNaoApagaSeHaOutraMarcacaoAtiva() {
+        var ae = marcacaoDeExperimental();
+        when(aeRepository.existsByAlunoIdAndIdNotAndEstadoIn(org.mockito.ArgumentMatchers.eq(7L),
+                org.mockito.ArgumentMatchers.eq(3L), any())).thenReturn(true);
+        service.mudarEstado(ae, pt.studioflow.model.AulaExperimental.Estado.FALTOU);
+        org.mockito.Mockito.verify(alunoRemocaoService, org.mockito.Mockito.never()).eliminarExperimental(any());
+    }
 
     private Aula aula(Turma t, java.time.DayOfWeek dia, String tipo) {
         Aula a = new Aula();
@@ -78,7 +108,7 @@ class AulaExperimentalServiceTest {
         AlunoRepository alunos = mock(AlunoRepository.class);
         AulaExperimentalService s = new AulaExperimentalService(mock(AulaExperimentalRepository.class),
                 aulaRepository, mock(TurmaRepository.class), alunos, mock(AlunoTurmaRepository.class),
-                interrupcaoRepository, mock(EmailService.class));
+                interrupcaoRepository, mock(EmailService.class), mock(AlunoRemocaoService.class));
         Studio studio = new Studio();
         pt.studioflow.model.Aluno mae = new pt.studioflow.model.Aluno();
         mae.setNomeCompleto("Ana Ferreira");

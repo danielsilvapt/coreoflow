@@ -40,6 +40,25 @@ public class AlunoRemocaoService {
         if (aluno.getStatus() != Aluno.AlunoStatus.INATIVO) {
             throw new IllegalStateException("Só é possível eliminar alunos que já estejam inativos.");
         }
+        eliminar(aluno, false);
+    }
+
+    /**
+     * Elimina o aluno criado só para uma aula experimental (estado EXPERIMENTAL) quando
+     * faltou ou a marcação foi cancelada. As marcações ficam no histórico, desvinculadas.
+     */
+    @Transactional
+    public void eliminarExperimental(Long alunoId) {
+        Aluno aluno = em.find(Aluno.class, alunoId);
+        if (aluno == null) return;
+        if (aluno.getStatus() != Aluno.AlunoStatus.EXPERIMENTAL) {
+            throw new IllegalStateException("Só é possível eliminar assim alunos em aula experimental.");
+        }
+        eliminar(aluno, true);
+    }
+
+    private void eliminar(Aluno aluno, boolean manterAulasExperimentais) {
+        Long alunoId = aluno.getId();
 
         String nome = aluno.getNomeCompleto();
         String email = aluno.getEmail();
@@ -68,7 +87,9 @@ public class AlunoRemocaoService {
         exec("DELETE FROM Referencia x WHERE x.referenciador.id = :id OR x.referenciado.id = :id", alunoId);
         exec("DELETE FROM RespostaInquerito x WHERE x.aluno.id = :id", alunoId);
         exec("DELETE FROM SubsidioAluno x WHERE x.aluno.id = :id", alunoId);
-        exec("DELETE FROM AulaExperimental x WHERE x.aluno.id = :id", alunoId);
+        exec(manterAulasExperimentais
+                ? "UPDATE AulaExperimental x SET x.aluno = NULL WHERE x.aluno.id = :id"
+                : "DELETE FROM AulaExperimental x WHERE x.aluno.id = :id", alunoId);
         em.createNativeQuery("DELETE FROM marcacao_alunos WHERE aluno_id = :id")
                 .setParameter("id", alunoId).executeUpdate();
 

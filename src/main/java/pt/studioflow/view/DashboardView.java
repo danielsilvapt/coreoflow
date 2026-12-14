@@ -359,26 +359,17 @@ public class DashboardView extends Div {
                                 if (studio != null && studio.isBonusProfessores()) {
                                 VerticalLayout vBI = new VerticalLayout();
                                 vBI.setPadding(false);
+                                // Todos os alunos ativos (não experimentais) com matrícula confirmada
+                                // nas turmas do professor, sem depender de presenças registadas.
                                 // Conta cabeças: aluno em várias turmas do professor só conta uma vez.
-                                // Só alunos ativados e confirmados (sem experimentais nem pendentes)
-                                // e com pelo menos uma presença numa turma do professor este mês
                                 final int META_BONUS_ALUNOS = studio.getMetaBonusAlunos();
-                                Set<Long> idsTurmasProfBI = turmas.stream().filter(t -> t.getProfessor() != null
-                                                        && t.getProfessor().getId().equals(profEuId))
-                                                .map(Turma::getId).collect(Collectors.toSet());
-                                Set<Long> alunosComPresencaProf = todasPresencas.stream()
-                                                .filter(p -> p.isPresente() && p.getAluno() != null && p.getTurma() != null
-                                                        && p.getData() != null && YearMonth.from(p.getData()).equals(mesAtual)
-                                                        && idsTurmasProfBI.contains(p.getTurma().getId()))
-                                                .map(p -> p.getAluno().getId()).collect(Collectors.toSet());
                                 int tAlunos = (int) turmas.stream().filter(t -> t.getProfessor() != null
                                                 && t.getProfessor().getId().equals(profEuId))
                                                 .flatMap(t -> alunoTurmaRepository.findByTurma(t).stream())
                                                 .filter(at -> !at.isPendente())
                                                 .map(AlunoTurma::getAluno)
                                                 .filter(a -> a != null && a.isAtivo()
-                                                        && a.getStatus() == Aluno.AlunoStatus.ATIVO
-                                                        && alunosComPresencaProf.contains(a.getId()))
+                                                        && a.getStatus() != Aluno.AlunoStatus.EXPERIMENTAL)
                                                 .map(Aluno::getId)
                                                 .distinct().count();
                                 vBI.add(new Span("Alunos Ativos: " + tAlunos));
