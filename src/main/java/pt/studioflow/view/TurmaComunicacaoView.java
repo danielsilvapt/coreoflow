@@ -479,14 +479,21 @@ public class TurmaComunicacaoView extends VerticalLayout {
             List<HistoricoComunicacaoService.Destinatario> destinatarios = new ArrayList<>();
             RegistoEmail registo = novoRegisto(studioAtual, auth, firstNameLogado, assunto.getValue(),
                     mensagem.getValue(), profCc, anexos.keySet(), destinatarios);
+            List<String> recusados = new ArrayList<>();
             try {
                 EmailService.ResultadoEnvio res = emailService.enviarEmailParaLista(studioAtual, profCc, emails,
                         assunto.getValue(), mensagem.getValue(), new ArrayList<>(anexos.values()));
                 boolean enviado = res.enviado();
                 registo.setEstado(enviado ? RegistoEmail.Estado.ENVIADO : RegistoEmail.Estado.BLOQUEADO);
                 registo.setMessageId(RegistoEmail.normalizarMessageId(res.messageId()));
+                recusados.addAll(res.falhados());
                 dialog.close();
-                if (enviado) {
+                if (enviado && !recusados.isEmpty()) {
+                    Notification.show("E-mail enviado, mas " + recusados.size()
+                            + " endereço(s) foram recusados: " + String.join(", ", recusados)
+                            + ". Vê o detalhe no histórico.", 8000, Notification.Position.MIDDLE)
+                            .addThemeVariants(NotificationVariant.LUMO_WARNING);
+                } else if (enviado) {
                     Notification.show("E-mail enviado com sucesso para " + emails.size() + " alunos!")
                             .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
                 } else {
@@ -500,7 +507,7 @@ public class TurmaComunicacaoView extends VerticalLayout {
                 Notification.show("Erro ao enviar e-mail: " + ex.getMessage())
                         .addThemeVariants(NotificationVariant.LUMO_ERROR);
             } finally {
-                historicoService.gravar(registo, destinatarios);
+                historicoService.gravar(registo, destinatarios, recusados);
             }
         });
         enviar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);

@@ -52,16 +52,38 @@ public class HistoricoComunicacaoService {
     /** Grava o envio e os seus destinatários. Nunca lança exceções. */
     @Transactional
     public void gravar(RegistoEmail registo, List<Destinatario> destinatarios) {
+        gravar(registo, destinatarios, List.of());
+    }
+
+    /**
+     * Grava o envio e os seus destinatários; os {@code recusados} (endereços que o
+     * servidor SMTP não aceitou) ficam logo com estado de erro. Nunca lança exceções.
+     */
+    @Transactional
+    public void gravar(RegistoEmail registo, List<Destinatario> destinatarios, java.util.Collection<String> recusados) {
         try {
+            Set<String> falhados = recusados == null ? Set.of()
+                    : recusados.stream().filter(java.util.Objects::nonNull)
+                            .map(e -> e.trim().toLowerCase()).collect(Collectors.toSet());
             registo.setNumDestinatarios(destinatarios.size());
             RegistoEmail r = registoRepo.save(registo);
+            int numFalhados = 0;
             for (Destinatario d : destinatarios) {
                 RegistoEmailDestinatario rd = new RegistoEmailDestinatario();
                 rd.setRegistoId(r.getId());
                 rd.setNome(truncar(d.nome(), 200));
                 rd.setEmail(truncar(d.email().trim().toLowerCase(), 254));
                 rd.setAtualizadoEm(r.getData());
+                if (falhados.contains(rd.getEmail())) {
+                    rd.setEstado(EstadoEntrega.ERRO);
+                    rd.setDetalhe("Recusado pelo servidor de envio");
+                    numFalhados++;
+                }
                 destRepo.save(rd);
+            }
+            if (numFalhados > 0) {
+                r.setNumFalhados(numFalhados);
+                registoRepo.save(r);
             }
         } catch (Exception e) {
             System.err.println("Falha ao gravar histórico de comunicação: " + e.getMessage());
@@ -146,6 +168,14 @@ public class HistoricoComunicacaoService {
         String id = RegistoEmail.normalizarMessageId(messageId);
         if (id != null) {
             Optional<RegistoEmail> r = registoRepo.findFirstByMessageId(id);
+            if (r.isEmpty()) {
+                // Envios para lista: cada cópia individual tem "<base.N@domínio>" e o
+                // registo guarda "<base@domínio>".
+                String baseId = idBaseDeCopia(id);
+                if (baseId != null) {
+                    r = registoRepo.findFirstByMessageId(baseId);
+                }
+            }
             if (r.isPresent()) {
                 return r.get().getId();
             }
@@ -159,6 +189,12 @@ public class HistoricoComunicacaoService {
             }
         }
         return null;
+    }
+
+    /** "base.N@domínio" → "base@domínio" (null se não for uma cópia de um envio para lista). */
+    static String idBaseDeCopia(String id) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(.+)\\.\\d+(@.+)$").matcher(id);
+        return m.matches() ? m.group(1) + m.group(2) : null;
     }
 
     private void atualizarContadores(Long registoId) {

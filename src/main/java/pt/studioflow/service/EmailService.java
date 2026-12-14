@@ -187,10 +187,14 @@ public class EmailService {
 
         /**
          * Resultado de um envio para lista: {@code enviado = false} quando o envio de
-         * emails está desativado para o estúdio; {@code messageId} identifica o email
-         * nos eventos de entrega do Brevo.
+         * emails está desativado para o estúdio; {@code messageId} identifica o envio
+         * nos eventos de entrega do Brevo (cada cópia tem {@code <base.N@domínio>});
+         * {@code falhados} são os destinatários que o servidor SMTP recusou.
          */
-        public record ResultadoEnvio(boolean enviado, String messageId) {
+        public record ResultadoEnvio(boolean enviado, String messageId, List<String> falhados) {
+                public ResultadoEnvio(boolean enviado, String messageId) {
+                        this(enviado, messageId, List.of());
+                }
         }
 
         public ResultadoEnvio enviarEmailParaLista(Studio studio, Professor professorCorrespondente, List<String> destinatarios,
@@ -199,54 +203,99 @@ public class EmailService {
                 return enviarEmailParaLista(studio, professorCorrespondente, destinatarios, assunto, corpoMensagem, List.of());
         }
 
+        /**
+         * Envia a mesma mensagem a uma lista, <b>uma mensagem por destinatário</b> (cada
+         * um no "Para"). Uma só mensagem com dezenas de pessoas em Bcc e o "Para" vazio
+         * é um forte sinal de spam (sobretudo Outlook/Hotmail e Sapo), e as mães diziam
+         * não receber emails que o Brevo dava como entregues. O estúdio e o professor da
+         * modalidade recebem uma cópia à parte. Remetente com o nome do estúdio, Reply-To
+         * para o email do estúdio, versão em texto simples e List-Unsubscribe.
+         * Todas as mensagens seguem na mesma ligação SMTP.
+         */
         public ResultadoEnvio enviarEmailParaLista(Studio studio, Professor professorCorrespondente, List<String> destinatarios,
                         String assunto, String corpoMensagem, List<AnexoEmail> anexos)
                         throws Exception {
                 if (envioBloqueado(studio)) return new ResultadoEnvio(false, null);
-                MimeMessage mimeMessage = mailSender.createMimeMessage();
-                // Usamos o Helper para permitir HTML (assinatura com negrito, links, etc)
-                MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, true, "UTF-8");
 
-                helper.setFrom(mailFrom, "CoreoFlow");
-
-                // Todos os destinatários em Bcc: alunos entre si (privacidade/RGPD) e
-                // também o estúdio e o professor da modalidade, para não expor os seus
-                // endereços na lista de cópia visível aos alunos.
-                List<String> emailsBcc = new ArrayList<>(destinatarios);
-                emailsBcc.add(emailAdmin(studio));
+                java.util.LinkedHashMap<String, String> paraEnviar = new java.util.LinkedHashMap<>();
+                for (String d : destinatarios) {
+                        if (d != null && !d.isBlank()) paraEnviar.putIfAbsent(d.trim().toLowerCase(), d.trim());
+                }
+                int numAlunos = paraEnviar.size();
+                String admin = emailAdmin(studio);
+                if (admin != null && !admin.isBlank()) paraEnviar.putIfAbsent(admin.trim().toLowerCase(), admin.trim());
                 if (professorCorrespondente != null && professorCorrespondente.getEmail() != null
                                 && !professorCorrespondente.getEmail().isBlank()) {
-                        emailsBcc.add(professorCorrespondente.getEmail());
-                }
-                helper.setBcc(emailsBcc.toArray(new String[0]));
-
-                helper.setReplyTo(emailAdmin(studio));
-                helper.setSubject(assunto);
-
-                // Junta a mensagem escrita no portal (mantendo as quebras de linha) com a
-                // assinatura comum da plataforma.
-                String conteudoCompleto = corpoMensagem.replace("\n", "<br>") + assinatura.html(studio);
-                helper.setText(conteudoCompleto, true); // O 'true' indica que é HTML
-
-                if (anexos != null) {
-                        for (AnexoEmail anexo : anexos) {
-                                String tipo = anexo.mimeType() != null && !anexo.mimeType().isBlank()
-                                                ? anexo.mimeType()
-                                                : "application/octet-stream";
-                                helper.addAttachment(anexo.nome(),
-                                                new org.springframework.core.io.ByteArrayResource(anexo.dados()), tipo);
-                        }
+                        String p = professorCorrespondente.getEmail().trim();
+                        paraEnviar.putIfAbsent(p.toLowerCase(), p);
                 }
 
-                // Message-ID próprio (o JavaMailSenderImpl preserva-o) para ligar os
-                // eventos de entrega do Brevo a este envio.
                 String dominio = mailFrom != null && mailFrom.contains("@")
                                 ? mailFrom.substring(mailFrom.indexOf('@') + 1)
                                 : "coreoflow.me";
-                mimeMessage.setHeader("Message-ID", "<" + java.util.UUID.randomUUID() + "@" + dominio + ">");
+                String base = java.util.UUID.randomUUID().toString();
+                String nomeRemetente = studio != null && studio.getNome() != null && !studio.getNome().isBlank()
+                                ? studio.getNome()
+                                : "CoreoFlow";
+                String corpo = corpoMensagem != null ? corpoMensagem : "";
+                String html = corpo.replace("\n", "<br>") + assinatura.html(studio);
+                String texto = corpo + "\n\n--\n" + nomeRemetente
+                                + (admin != null && !admin.isBlank() ? "\n" + admin : "");
 
-                enviar(mimeMessage, studio);
-                return new ResultadoEnvio(true, mimeMessage.getMessageID());
+                List<MimeMessage> mensagens = new ArrayList<>();
+                java.util.Map<MimeMessage, String> destinoDe = new java.util.IdentityHashMap<>();
+                int n = 0;
+                for (String para : paraEnviar.values()) {
+                        MimeMessage m = mailSender.createMimeMessage();
+                        MimeMessageHelper helper = new MimeMessageHelper(m, true, "UTF-8");
+                        helper.setFrom(mailFrom, nomeRemetente);
+                        helper.setTo(para);
+                        if (admin != null && !admin.isBlank()) {
+                                helper.setReplyTo(admin);
+                                m.setHeader("List-Unsubscribe", "<mailto:" + admin + "?subject=Remover%20da%20lista>");
+                        }
+                        helper.setSubject(assunto);
+                        helper.setText(texto, html);
+                        if (anexos != null) {
+                                for (AnexoEmail anexo : anexos) {
+                                        String tipo = anexo.mimeType() != null && !anexo.mimeType().isBlank()
+                                                        ? anexo.mimeType()
+                                                        : "application/octet-stream";
+                                        helper.addAttachment(anexo.nome(),
+                                                        new org.springframework.core.io.ByteArrayResource(anexo.dados()), tipo);
+                                }
+                        }
+                        // Message-ID próprio (o JavaMailSenderImpl preserva-o) para ligar os
+                        // eventos de entrega do Brevo a este envio.
+                        m.setHeader("Message-ID", "<" + base + "." + (++n) + "@" + dominio + ">");
+                        alertaFalha.marcar(m, studio);
+                        mensagens.add(m);
+                        destinoDe.put(m, para);
+                }
+
+                List<String> falhados = new ArrayList<>();
+                try {
+                        mailSender.send(mensagens.toArray(new MimeMessage[0]));
+                } catch (org.springframework.mail.MailSendException e) {
+                        // Só algumas falharam (ex.: endereço recusado): as restantes seguiram.
+                        for (Object f : e.getFailedMessages().keySet()) {
+                                String para = f instanceof MimeMessage fm ? destinoDe.get(fm) : null;
+                                if (para != null) falhados.add(para);
+                        }
+                        if (falhados.isEmpty() || falhados.size() >= mensagens.size()) {
+                                alertaFalha.alertarFalhaEnvio(idDe(studio), new ArrayList<>(paraEnviar.values()), assunto,
+                                                e.getMessage());
+                                throw e;
+                        }
+                        alertaFalha.alertarFalhaEnvio(idDe(studio), falhados, assunto, e.getMessage());
+                } catch (RuntimeException e) {
+                        alertaFalha.alertarFalhaEnvio(idDe(studio), new ArrayList<>(paraEnviar.values()), assunto,
+                                        e.getMessage());
+                        throw e;
+                }
+                System.out.println("Envio para lista (" + nomeRemetente + "): " + numAlunos + " destinatários, "
+                                + falhados.size() + " recusados.");
+                return new ResultadoEnvio(true, "<" + base + "@" + dominio + ">", falhados);
         }
 
         @Async(AsyncEmailConfig.EMAIL_EXECUTOR)
