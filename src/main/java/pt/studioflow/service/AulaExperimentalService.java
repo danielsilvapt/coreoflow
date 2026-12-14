@@ -48,11 +48,12 @@ public class AulaExperimentalService {
     private final AlunoTurmaRepository alunoTurmaRepository;
     private final InterrupcaoLetivaRepository interrupcaoRepository;
     private final EmailService emailService;
+    private final AlunoRemocaoService alunoRemocaoService;
 
     public AulaExperimentalService(AulaExperimentalRepository repository, AulaRepository aulaRepository,
             TurmaRepository turmaRepository, AlunoRepository alunoRepository,
             AlunoTurmaRepository alunoTurmaRepository, InterrupcaoLetivaRepository interrupcaoRepository,
-            EmailService emailService) {
+            EmailService emailService, AlunoRemocaoService alunoRemocaoService) {
         this.repository = repository;
         this.aulaRepository = aulaRepository;
         this.turmaRepository = turmaRepository;
@@ -60,6 +61,7 @@ public class AulaExperimentalService {
         this.alunoTurmaRepository = alunoTurmaRepository;
         this.interrupcaoRepository = interrupcaoRepository;
         this.emailService = emailService;
+        this.alunoRemocaoService = alunoRemocaoService;
     }
 
     /** Uma sessão concreta de uma turma (dia + hora), candidata a aula experimental. */
@@ -228,6 +230,22 @@ public class AulaExperimentalService {
             Aluno a = ae.getAluno();
             a.setStatus(Aluno.AlunoStatus.PENDENTE);
             alunoRepository.save(a);
+        }
+        // "Faltou"/"Cancelada": o aluno criado só para a aula experimental é apagado, para não
+        // ficar esquecido na BD a bloquear o email numa futura inscrição. A marcação fica no
+        // histórico (nome e contactos estão guardados nela).
+        if ((estado == AulaExperimental.Estado.FALTOU || estado == AulaExperimental.Estado.CANCELADA)
+                && ae.getAluno() != null && ae.getAluno().getStatus() == Aluno.AlunoStatus.EXPERIMENTAL) {
+            Long alunoId = ae.getAluno().getId();
+            boolean temOutrasMarcacoes = ae.getId() != null && repository.existsByAlunoIdAndIdNotAndEstadoIn(
+                    alunoId, ae.getId(),
+                    List.of(AulaExperimental.Estado.MARCADA, AulaExperimental.Estado.REALIZADA));
+            if (!temOutrasMarcacoes) {
+                ae.setAluno(null);
+                ae = repository.save(ae);
+                alunoRemocaoService.eliminarExperimental(alunoId);
+                return ae;
+            }
         }
         return repository.save(ae);
     }

@@ -26,6 +26,10 @@ public interface AulaExperimentalRepository extends JpaRepository<AulaExperiment
     @org.springframework.transaction.annotation.Transactional
     void deleteByTurma(Turma turma);
 
+    /** Outras marcações ainda "vivas" do mesmo aluno (para não o apagar enquanto as houver). */
+    boolean existsByAlunoIdAndIdNotAndEstadoIn(Long alunoId, Long id,
+            java.util.Collection<AulaExperimental.Estado> estados);
+
     /** Mantém o histórico da marcação quando o aluno é apagado. */
     @org.springframework.data.jpa.repository.Modifying
     @org.springframework.transaction.annotation.Transactional
