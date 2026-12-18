@@ -97,7 +97,8 @@ public class BillingView extends VerticalLayout {
                 e -> enviarAvisos());
         enviarAvisos.getElement().setAttribute("title",
                 "Gera as faturas do mês que faltem e envia o aviso (valor + prazo dia 10 + IBAN) "
-                + "aos estúdios ainda não avisados. Corre sozinho todos os dias 5 às 9h.");
+                + "aos estúdios ainda não avisados, com o recibo em anexo se carregado. Corre sozinho todos os dias 5 às 9h "
+                + "(as faturas são criadas no dia 3).");
 
         com.vaadin.flow.component.textfield.EmailField emailExemplo =
                 new com.vaadin.flow.component.textfield.EmailField();
@@ -129,7 +130,7 @@ public class BillingView extends VerticalLayout {
         lembreteRecibos.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
         lembreteRecibos.getElement().setAttribute("title",
                 "Envia-me agora a lista dos recibos de subscrição por emitir (estúdios com \"Necessita recibo\"). "
-                + "Também sai sozinho todos os dias 5 às 9h.");
+                + "Também sai sozinho todos os dias 3 às 9h, depois de criar as faturas do mês.");
         acoes.add(lembreteRecibos);
 
         VerticalLayout tabFaturas = new VerticalLayout(cabecalhoGrid, criarGrid());
@@ -251,27 +252,102 @@ public class BillingView extends VerticalLayout {
         };
     }
 
-    /** Recibo: "—" se o estúdio não pede; botão para marcar emitido; ou a data (clicar desmarca). */
+    /**
+     * Recibo: ícone para carregar o ficheiro (segue em anexo com o aviso), link para o
+     * descarregar e remover; sem ficheiro, "Marcar emitido" nos estúdios que pedem recibo.
+     */
     private com.vaadin.flow.component.Component celulaRecibo(FaturaStudio f) {
-        if (!f.getStudio().isBillingNecessitaRecibo() && f.getReciboEmitidoEm() == null) return new Span("—");
-        if (f.getReciboEmitidoEm() == null) {
-            Button b = new Button("Marcar emitido", VaadinIcon.CHECK.create(), e -> {
+        return celulaRecibo(f, () -> { });
+    }
+
+    private com.vaadin.flow.component.Component celulaRecibo(FaturaStudio f, Runnable depois) {
+        HorizontalLayout h = new HorizontalLayout();
+        h.setSpacing(false);
+        h.setAlignItems(FlexComponent.Alignment.CENTER);
+        h.getStyle().set("gap", "2px");
+        Runnable refrescar = () -> { atualizar(); depois.run(); };
+
+        if (f.temReciboFicheiro()) {
+            com.vaadin.flow.component.html.Anchor link = new com.vaadin.flow.component.html.Anchor(
+                    new com.vaadin.flow.server.StreamResource(f.getReciboNome(), () -> new java.io.ByteArrayInputStream(
+                            avisoPagamento.obterRecibo(f).map(r -> r.getDados()).orElse(new byte[0]))),
+                    "");
+            link.getElement().setAttribute("download", true);
+            link.getElement().setAttribute("title", f.getReciboNome()
+                    + (f.getAvisoEnviadoEm() == null ? " — segue em anexo com o aviso" : ""));
+            link.add(VaadinIcon.FILE_TEXT_O.create());
+            link.getStyle().set("color", "#27AE60").set("margin", "0 4px");
+            h.add(link);
+            Button remover = iconButton(VaadinIcon.CLOSE_SMALL, "Remover ficheiro do recibo", () -> {
+                ConfirmDialog c = new ConfirmDialog("Remover recibo",
+                        "Remover o ficheiro " + f.getReciboNome() + "? O recibo volta a ficar por emitir.",
+                        "Remover", ev -> { avisoPagamento.removerRecibo(f); refrescar.run(); });
+                c.setCancelable(true);
+                c.setCancelText("Cancelar");
+                c.setConfirmButtonTheme("error primary");
+                c.open();
+            });
+            remover.addThemeVariants(ButtonVariant.LUMO_ERROR);
+            h.add(remover);
+            return h;
+        }
+
+        h.add(iconButton(VaadinIcon.UPLOAD, "Carregar recibo (segue em anexo com o aviso de pagamento)",
+                () -> abrirUploadRecibo(f, refrescar)));
+        if (f.getReciboEmitidoEm() != null) {
+            Button b = new Button(pt.studioflow.util.DataUtil.formatar(f.getReciboEmitidoEm()), e -> {
+                f.setReciboEmitidoEm(null);
+                faturaRepo.save(f);
+                refrescar.run();
+            });
+            b.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY_INLINE, ButtonVariant.LUMO_SUCCESS);
+            b.getElement().setAttribute("title", "Recibo emitido (sem ficheiro) — clicar para voltar a \"por emitir\"");
+            h.add(b);
+        } else if (f.getStudio().isBillingNecessitaRecibo()) {
+            Button b = new Button("Marcar emitido", e -> {
                 f.setReciboEmitidoEm(LocalDate.now(LISBOA));
                 faturaRepo.save(f);
-                atualizar();
+                refrescar.run();
             });
             b.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_CONTRAST, ButtonVariant.LUMO_TERTIARY);
-            b.getElement().setAttribute("title", "Recibo por emitir — marcar como emitido hoje");
-            return b;
+            b.getElement().setAttribute("title", "Recibo por emitir — marcar como emitido sem carregar ficheiro");
+            h.add(b);
         }
-        Button b = new Button(pt.studioflow.util.DataUtil.formatar(f.getReciboEmitidoEm()), e -> {
-            f.setReciboEmitidoEm(null);
-            faturaRepo.save(f);
-            atualizar();
+        return h;
+    }
+
+    private void abrirUploadRecibo(FaturaStudio f, Runnable depois) {
+        Dialog d = new Dialog();
+        d.setHeaderTitle("Recibo — " + f.getStudio().getNome() + ", " + periodo(f));
+        d.setWidth("480px");
+        com.vaadin.flow.component.upload.receivers.MemoryBuffer buffer =
+                new com.vaadin.flow.component.upload.receivers.MemoryBuffer();
+        com.vaadin.flow.component.upload.Upload upload = new com.vaadin.flow.component.upload.Upload(buffer);
+        upload.setAcceptedFileTypes("application/pdf", ".pdf", "image/png", "image/jpeg", ".png", ".jpg", ".jpeg");
+        upload.setMaxFiles(1);
+        upload.setMaxFileSize(10 * 1024 * 1024);
+        upload.setDropLabel(new Span("Largue aqui o PDF do recibo (máx. 10 MB)"));
+        upload.addSucceededListener(e -> {
+            try {
+                byte[] dados = buffer.getInputStream().readAllBytes();
+                avisoPagamento.guardarRecibo(f, e.getFileName(), e.getMIMEType(), dados);
+                d.close();
+                depois.run();
+                Notification.show("Recibo carregado" + (f.getAvisoEnviadoEm() == null
+                        ? " — segue em anexo com o aviso de pagamento" : ". O aviso já foi enviado: use \"Reenviar aviso\" para o mandar."))
+                        .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+            } catch (Exception ex) {
+                Notification.show("Falha ao guardar: " + ex.getMessage()).addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
         });
-        b.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY_INLINE, ButtonVariant.LUMO_SUCCESS);
-        b.getElement().setAttribute("title", "Recibo emitido — clicar para voltar a \"por emitir\"");
-        return b;
+        upload.addFileRejectedListener(e -> Notification.show(e.getErrorMessage())
+                .addThemeVariants(NotificationVariant.LUMO_ERROR));
+        Span info = new Span("O ficheiro segue em anexo com o aviso de pagamento ("
+                + String.format("%.2f €", f.getValor()) + ") enviado no dia 5, ou ao reenviar o aviso.");
+        info.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+        d.add(new VerticalLayout(upload, info));
+        d.getFooter().add(new Button("Cancelar", e -> d.close()));
+        d.open();
     }
 
     // ---------------------------------------------------------------- Estúdios
@@ -387,7 +463,7 @@ public class BillingView extends VerticalLayout {
 
         Checkbox recibo = new Checkbox("Necessita recibo");
         recibo.setValue(st.isBillingNecessitaRecibo());
-        recibo.setTooltipText("Entra no lembrete que recebo no dia 5 com os recibos a emitir.");
+        recibo.setTooltipText("Entra no lembrete do dia 3 com os recibos a emitir; o recibo carregado segue com o aviso do dia 5.");
         TextField nif = new TextField("NIF (para o recibo)");
         nif.setValue(st.getBillingNif() != null ? st.getBillingNif() : "");
         nif.setVisible(recibo.getValue());
@@ -471,7 +547,7 @@ public class BillingView extends VerticalLayout {
         g.addColumn(l -> l.fatura() != null && l.inicioDaFatura() && l.fatura().getAvisoEnviadoEm() != null
                 ? pt.studioflow.util.DataUtil.formatar(l.fatura().getAvisoEnviadoEm().toLocalDate()) : "")
                 .setHeader("Aviso").setAutoWidth(true);
-        g.addComponentColumn(l -> l.fatura() != null && l.inicioDaFatura() ? celulaRecibo(l.fatura()) : new Span(""))
+        g.addComponentColumn(l -> l.fatura() != null && l.inicioDaFatura() ? celulaRecibo(l.fatura(), recarregar) : new Span(""))
                 .setHeader("Recibo").setAutoWidth(true);
         g.addComponentColumn(l -> {
             HorizontalLayout h = new HorizontalLayout();
@@ -653,7 +729,7 @@ public class BillingView extends VerticalLayout {
         c.setConfirmText("Eliminar");
         c.setConfirmButtonTheme("error primary");
         c.addConfirmListener(e -> {
-            faturaRepo.deleteById(f.getId());
+            avisoPagamento.eliminarFatura(f);
             atualizar();
             Notification.show("Fatura eliminada").addThemeVariants(NotificationVariant.LUMO_SUCCESS);
         });
@@ -671,6 +747,7 @@ public class BillingView extends VerticalLayout {
         c.setHeader(f.getAvisoEnviadoEm() != null ? "Reenviar aviso de pagamento" : "Enviar aviso de pagamento");
         c.setText("Enviar o aviso de " + periodo(f) + " (" + String.format("%.2f €", f.getValor())
                 + ") para " + email.trim() + "?"
+                + (f.temReciboFicheiro() ? " Leva em anexo o recibo " + f.getReciboNome() + "." : "")
                 + (f.getAvisoEnviadoEm() != null
                     ? " Já foi enviado a " + pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm()) + "." : ""));
         c.setCancelable(true);

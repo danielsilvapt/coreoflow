@@ -35,8 +35,10 @@ class AvisoPagamentoEstudioServiceTest {
     private final FaturaStudioRepository faturaRepo = mock(FaturaStudioRepository.class);
     private final AlunoRepository alunoRepo = mock(AlunoRepository.class);
     private final JavaMailSender mailSender = mock(JavaMailSender.class);
+    private final pt.studioflow.repository.ReciboStudioRepository reciboRepo =
+            mock(pt.studioflow.repository.ReciboStudioRepository.class);
     private final AvisoPagamentoEstudioService service =
-            new AvisoPagamentoEstudioService(studioRepo, faturaRepo, alunoRepo, mailSender);
+            new AvisoPagamentoEstudioService(studioRepo, faturaRepo, alunoRepo, mailSender, reciboRepo);
     private final List<FaturaStudio> faturas = new ArrayList<>();
     private static final YearMonth AGORA = YearMonth.now(ZoneId.of("Europe/Lisbon"));
 
@@ -184,5 +186,58 @@ class AvisoPagamentoEstudioServiceTest {
         AvisoPagamentoEstudioService.Resultado r = service.gerarEEnviar(AGORA);
         assertThat(r.faturasCriadas()).isZero();
         verify(faturaRepo, times(0)).save(any());
+    }
+
+    @Test
+    void avisoLevaOReciboCarregadoEmAnexo() throws Exception {
+        Studio s = studio(false, null);
+        FaturaStudio f = fatura(s, AGORA, false);
+        f.setId(7L);
+        f.setReciboNome("recibo-dez.pdf");
+        pt.studioflow.model.ReciboStudio r = new pt.studioflow.model.ReciboStudio();
+        r.setNomeFicheiro("recibo-dez.pdf");
+        r.setTipo("application/pdf");
+        r.setDados("%PDF-1.4 teste".getBytes());
+        when(reciboRepo.findByFatura(f)).thenReturn(java.util.Optional.of(r));
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        service.enviarAviso(f);
+
+        ArgumentCaptor<MimeMessage> c = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender).send(c.capture());
+        MimeMessage m = c.getValue();
+        m.saveChanges();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        m.writeTo(out);
+        String raw = out.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(raw).contains("recibo-dez.pdf").contains("application/pdf").contains("Segue em anexo o recibo");
+        assertThat(f.getAvisoEnviadoEm()).isNotNull();
+    }
+
+    @Test
+    void avisoSemReciboNaoTemAnexo() throws Exception {
+        FaturaStudio f = fatura(studio(false, null), AGORA, false);
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        service.enviarAviso(f);
+        ArgumentCaptor<MimeMessage> c = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender).send(c.capture());
+        MimeMessage m = c.getValue();
+        m.saveChanges();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        m.writeTo(out);
+        assertThat(out.toString(java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("Segue em anexo");
+        verify(reciboRepo, never()).findByFatura(any());
+    }
+
+    @Test
+    void preparacaoDoDia3CriaFaturasSemEnviarAvisos() {
+        Studio s = studio(false, null);
+        when(studioRepo.findAll()).thenReturn(List.of(s));
+        when(faturaRepo.findByStudioAndAnoAndMes(any(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.anyInt())).thenReturn(java.util.Optional.empty());
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        service.tarefaPreparacao();
+        verify(faturaRepo, times(1)).save(any());
+        verify(mailSender, never()).send(any(MimeMessage.class)); // estúdio não pede recibo: sem lembrete
     }
 }

@@ -58,6 +58,14 @@ public class FaturaStudio {
     @Column(name = "recibo_emitido_em")
     private LocalDate reciboEmitidoEm;
 
+    /** Nome do ficheiro do recibo carregado (nulo = sem ficheiro). O conteúdo está em ReciboStudio. */
+    @Column(name = "recibo_nome")
+    private String reciboNome;
+
+    public String getReciboNome() { return reciboNome; }
+    public void setReciboNome(String reciboNome) { this.reciboNome = reciboNome; }
+    public boolean temReciboFicheiro() { return reciboNome != null; }
+
     public boolean isAnual() { return "ANUAL".equals(periodicidade); }
     public String getPeriodicidade() { return periodicidade == null ? "MENSAL" : periodicidade; }
     public void setPeriodicidade(String periodicidade) { this.periodicidade = periodicidade; }

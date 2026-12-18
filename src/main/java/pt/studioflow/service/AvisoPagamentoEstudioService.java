@@ -11,6 +11,10 @@ import pt.studioflow.model.FaturaStudio;
 import pt.studioflow.model.Studio;
 import pt.studioflow.repository.AlunoRepository;
 import pt.studioflow.repository.FaturaStudioRepository;
+import pt.studioflow.repository.ReciboStudioRepository;
+import pt.studioflow.model.ReciboStudio;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.transaction.annotation.Transactional;
 import pt.studioflow.repository.StudioRepository;
 
 import java.time.LocalDate;
@@ -44,6 +48,7 @@ public class AvisoPagamentoEstudioService {
     private final FaturaStudioRepository faturaRepo;
     private final AlunoRepository alunoRepo;
     private final JavaMailSender mailSender;
+    private final ReciboStudioRepository reciboRepo;
 
     @Value("${app.mail.from:${spring.mail.username}}")
     private String mailFrom;
@@ -63,7 +68,9 @@ public class AvisoPagamentoEstudioService {
     private String adminEmail;
 
     public AvisoPagamentoEstudioService(StudioRepository studioRepo, FaturaStudioRepository faturaRepo,
-                                        AlunoRepository alunoRepo, JavaMailSender mailSender) {
+                                        AlunoRepository alunoRepo, JavaMailSender mailSender,
+                                        ReciboStudioRepository reciboRepo) {
+        this.reciboRepo = reciboRepo;
         this.studioRepo = studioRepo;
         this.faturaRepo = faturaRepo;
         this.alunoRepo = alunoRepo;
@@ -73,18 +80,82 @@ public class AvisoPagamentoEstudioService {
     public record Resultado(int faturasCriadas, int avisosEnviados, int falhas) {
     }
 
-    /** Dia 5 de cada mês, 9h de Lisboa. */
-    @Scheduled(cron = "0 0 9 5 * *", zone = "Europe/Lisbon")
-    public void tarefaMensal() {
-        Resultado r = gerarEEnviar(YearMonth.now(LISBOA));
-        System.out.println("Avisos de pagamento aos estúdios: " + r.faturasCriadas() + " faturas criadas, "
-                + r.avisosEnviados() + " avisos enviados, " + r.falhas() + " falhas.");
+    /**
+     * Dia 3 de cada mês, 9h de Lisboa: cria as faturas do mês (sem avisar os estúdios) e
+     * envia ao superadmin a lista dos recibos por emitir, para os carregar até dia 5.
+     */
+    @Scheduled(cron = "0 0 9 3 * *", zone = "Europe/Lisbon")
+    public void tarefaPreparacao() {
+        int criadas = gerarFaturas(YearMonth.now(LISBOA));
+        System.out.println("Billing dia 3: " + criadas + " faturas criadas.");
         try {
             int n = enviarLembreteRecibos();
             System.out.println("Lembrete de recibos de subscrição: " + n + " faturas por emitir recibo.");
         } catch (Exception e) {
             System.err.println("Lembrete de recibos de subscrição: falha ao enviar: " + e.getMessage());
         }
+    }
+
+    /** Dia 5 de cada mês, 9h de Lisboa: avisos de pagamento (com o recibo em anexo, se carregado). */
+    @Scheduled(cron = "0 0 9 5 * *", zone = "Europe/Lisbon")
+    public void tarefaMensal() {
+        Resultado r = gerarEEnviar(YearMonth.now(LISBOA));
+        System.out.println("Avisos de pagamento aos estúdios: " + r.faturasCriadas() + " faturas criadas, "
+                + r.avisosEnviados() + " avisos enviados, " + r.falhas() + " falhas.");
+    }
+
+    /** Cria as faturas do período que faltem (estúdios ativos com plano), sem enviar nada. */
+    public int gerarFaturas(YearMonth periodo) {
+        int criadas = 0;
+        for (Studio studio : studioRepo.findAll()) {
+            if (!studio.isAtivo() || studio.getPlano() == null) continue;
+            if (faturaRepo.findByStudioAndAnoAndMes(studio, periodo.getYear(), periodo.getMonthValue()).isPresent()) continue;
+            if (!deveFaturar(studio, periodo)) continue;
+            faturaRepo.save(novaFatura(studio, periodo));
+            criadas++;
+        }
+        return criadas;
+    }
+
+    // ---------------------------------------------------------------- recibos (ficheiro)
+
+    /** Guarda (ou substitui) o ficheiro do recibo da fatura e marca o recibo como emitido. */
+    @Transactional
+    public FaturaStudio guardarRecibo(FaturaStudio fatura, String nome, String tipo, byte[] dados) {
+        ReciboStudio r = reciboRepo.findByFatura(fatura).orElseGet(ReciboStudio::new);
+        r.setFatura(fatura);
+        r.setNomeFicheiro(nome);
+        r.setTipo(tipo);
+        r.setDados(dados);
+        r.setCarregadoEm(LocalDateTime.now(LISBOA));
+        reciboRepo.save(r);
+        fatura.setReciboNome(nome);
+        if (fatura.getReciboEmitidoEm() == null) fatura.setReciboEmitidoEm(LocalDate.now(LISBOA));
+        return faturaRepo.save(fatura);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<ReciboStudio> obterRecibo(FaturaStudio fatura) {
+        if (!fatura.temReciboFicheiro() || fatura.getId() == null) return Optional.empty();
+        Optional<ReciboStudio> r = reciboRepo.findByFatura(fatura);
+        r.ifPresent(x -> x.getDados()); // carregar dentro da transação
+        return r;
+    }
+
+    /** Apaga o ficheiro do recibo; o recibo volta a "por emitir". */
+    @Transactional
+    public FaturaStudio removerRecibo(FaturaStudio fatura) {
+        reciboRepo.findByFatura(fatura).ifPresent(reciboRepo::delete);
+        fatura.setReciboNome(null);
+        fatura.setReciboEmitidoEm(null);
+        return faturaRepo.save(fatura);
+    }
+
+    /** Elimina a fatura e o seu recibo. */
+    @Transactional
+    public void eliminarFatura(FaturaStudio fatura) {
+        reciboRepo.findByFatura(fatura).ifPresent(reciboRepo::delete);
+        faturaRepo.deleteById(fatura.getId());
     }
 
     /**
@@ -237,7 +308,13 @@ public class AvisoPagamentoEstudioService {
         if (bcc != null && !bcc.isBlank()) h.setReplyTo(bcc);
         h.setSubject((real ? "" : "[EXEMPLO] ") + "CoreoFlow — Aviso de pagamento "
                 + (f.isAnual() ? "da anuidade " : "de ") + descricaoPeriodo(f));
-        h.setText(textoSimples(f), html(f));
+        Optional<ReciboStudio> recibo = obterRecibo(f);
+        h.setText(textoSimples(f, recibo.isPresent()), html(f, recibo.isPresent()));
+        if (recibo.isPresent()) {
+            ReciboStudio r = recibo.get();
+            h.addAttachment(r.getNomeFicheiro(), new ByteArrayResource(r.getDados()),
+                    r.getTipo() != null ? r.getTipo() : "application/octet-stream");
+        }
         mailSender.send(msg);
     }
 
@@ -268,7 +345,7 @@ public class AvisoPagamentoEstudioService {
                 + String.format("%02d/%d", f.getMes(), f.getAno());
     }
 
-    private String textoSimples(FaturaStudio f) {
+    private String textoSimples(FaturaStudio f, boolean comRecibo) {
         return "Olá " + f.getStudio().getNome() + ",\n\n"
                 + (f.isAnual() ? "A anuidade" : "A mensalidade") + " da subscrição CoreoFlow referente a "
                 + descricaoPeriodo(f) + " já está disponível para pagamento.\n\n"
@@ -280,11 +357,12 @@ public class AvisoPagamentoEstudioService {
                 + "IBAN: " + iban + "\n"
                 + "Titular: " + titular + "\n"
                 + "Descrição: " + referencia(f) + "\n\n"
+                + (comRecibo ? "Segue em anexo o recibo.\n\n" : "")
                 + "Se já efetuou o pagamento, por favor ignore este aviso.\n\n"
                 + "Obrigado,\nEquipa CoreoFlow\n";
     }
 
-    private String html(FaturaStudio f) {
+    private String html(FaturaStudio f, boolean comRecibo) {
         String plano = (f.getPlano() != null ? esc(capitalizar(f.getPlano().getNome())) : "—")
                 + (f.isAnual() ? " (anual)" : "");
         String linha = "padding:8px 0;border-top:1px solid #f0f0f0;";
@@ -312,6 +390,7 @@ public class AvisoPagamentoEstudioService {
                 + "<div>Titular: " + esc(titular) + "</div>"
                 + "<div style=\"margin-top:6px;color:#6b7280\">Na descrição da transferência indique: <b>"
                 + esc(referencia(f)) + "</b></div></div>"
+                + (comRecibo ? "<p style=\"margin-top:20px\">Segue em anexo o recibo.</p>" : "")
                 + "<p style=\"margin-top:20px\">Se já efetuou o pagamento, por favor ignore este aviso.</p>"
                 + "<p>Obrigado,<br>Equipa CoreoFlow</p></div></div>";
     }
@@ -327,7 +406,8 @@ public class AvisoPagamentoEstudioService {
 
     /**
      * Envia ao superadmin a lista dos recibos de subscrição por emitir (estúdios com
-     * "Necessita recibo"). Corre no dia 5 a seguir às faturas. Não envia nada se a lista
+     * "Necessita recibo"). Corre no dia 3, para os recibos serem carregados e seguirem
+     * em anexo com os avisos do dia 5. Não envia nada se a lista
      * estiver vazia. Devolve o número de faturas listadas.
      */
     public int enviarLembreteRecibos() throws Exception {
@@ -360,7 +440,7 @@ public class AvisoPagamentoEstudioService {
                 .append("<td style=\"").append(td).append("\">").append(estado).append("</td></tr>");
         }
         txt.append("\nTotal: ").append(euros(total))
-           .append("\n\nDepois de emitir, marque o recibo como emitido em Billing.\n");
+           .append("\n\nCarregue os recibos em Billing até dia 5: seguem em anexo com o aviso de pagamento.\n");
         String th = "padding:6px 8px;text-align:left;color:#6b7280;font-weight:600;";
         String html = "<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:680px;color:#1f2937\">"
                 + "<h2 style=\"color:#2B3A6B;margin:0 0 8px\">Recibos de subscrição por emitir</h2>"
@@ -371,8 +451,8 @@ public class AvisoPagamentoEstudioService {
                 + "<th style=\"" + th + "\">Estado</th></tr>" + rows
                 + "<tr><td colspan=\"3\" style=\"" + td + "font-weight:700\">Total</td><td style=\"" + td
                 + "text-align:right;font-weight:700\">" + euros(total) + "</td><td style=\"" + td + "\"></td></tr>"
-                + "</table><p style=\"margin-top:16px\">Depois de emitir, marque o recibo como emitido em "
-                + "<b>Billing</b>.</p></div>";
+                + "</table><p style=\"margin-top:16px\">Carregue os recibos em <b>Billing</b> até dia 5: "
+                + "seguem em anexo com o aviso de pagamento aos estúdios.</p></div>";
         h.setText(txt.toString(), html);
         mailSender.send(msg);
         return lista.size();
