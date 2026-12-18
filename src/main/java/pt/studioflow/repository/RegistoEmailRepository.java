@@ -42,4 +42,14 @@ public interface RegistoEmailRepository extends JpaRepository<RegistoEmail, Long
                                  Pageable pageable);
 
     Optional<RegistoEmail> findFirstByMessageId(String messageId);
+
+    /** Envios com falhas (envio recusado ou destinatários com falha), em todos os estúdios. */
+    @Query("SELECT r FROM RegistoEmail r WHERE r.data >= :desde "
+            + "AND (r.estado = pt.studioflow.model.RegistoEmail.Estado.FALHOU OR r.numFalhados > 0) "
+            + "ORDER BY r.data DESC, r.id DESC")
+    List<RegistoEmail> comFalhasDesde(@Param("desde") LocalDateTime desde, Pageable pageable);
+
+    @Query("SELECT COUNT(r) FROM RegistoEmail r WHERE r.data >= :desde "
+            + "AND (r.estado = pt.studioflow.model.RegistoEmail.Estado.FALHOU OR r.numFalhados > 0)")
+    long contarComFalhasDesde(@Param("desde") LocalDateTime desde);
 }

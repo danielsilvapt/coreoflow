@@ -275,6 +275,7 @@ public class PlanosSubscricaoView extends VerticalLayout {
             int n = 0;
             for (Studio st : adicionar.getValue()) {
                 st.setPlano(plano);
+                st.aplicarModulosDoPlano();
                 if (st.getBillingInicio() == null) {
                     st.setBillingInicio(YearMonth.now(ZoneId.of("Europe/Lisbon")).atDay(1));
                 }
@@ -282,7 +283,8 @@ public class PlanosSubscricaoView extends VerticalLayout {
                 n++;
             }
             recarregar.run();
-            Notification.show("Plano " + plano.getNome() + " atribuído a " + n + (n == 1 ? " estúdio" : " estúdios"))
+            Notification.show("Plano " + plano.getNome() + " atribuído a " + n + (n == 1 ? " estúdio" : " estúdios")
+                    + "; módulos ajustados ao plano")
                     .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
         });
         atribuir.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
@@ -291,12 +293,35 @@ public class PlanosSubscricaoView extends VerticalLayout {
         linhaAdd.setAlignItems(FlexComponent.Alignment.BASELINE);
         linhaAdd.expand(adicionar);
 
-        Span dica = new Span("Mensal por omissão, a começar este mês. Anual, valor personalizado e recibo: "
-                + "em Billing → Estúdios.");
+        Span dica = new Span("Mensal por omissão, a começar este mês. Ao atribuir, os módulos do estúdio passam a ser "
+                + "os do plano. Anual, valor personalizado e recibo: em Billing → Estúdios.");
+        Button reaplicar = new Button("Reaplicar módulos do plano", VaadinIcon.PUZZLE_PIECE.create(), e -> {
+            List<Studio> deste = studioRepo.findAll().stream()
+                    .filter(st -> st.getPlano() != null && st.getPlano().getId().equals(plano.getId())).toList();
+            ConfirmDialog c = new ConfirmDialog();
+            c.setHeader("Reaplicar módulos do plano " + plano.getNome() + "?");
+            c.setText("Os " + deste.size() + " estúdios deste plano passam a ter exatamente os módulos do plano. "
+                    + "Ajustes feitos à mão a cada estúdio perdem-se.");
+            c.setCancelable(true);
+            c.setCancelText("Cancelar");
+            c.setConfirmText("Reaplicar");
+            c.addConfirmListener(ev -> {
+                int n = 0;
+                for (Studio st : deste) {
+                    if (st.aplicarModulosDoPlano()) { studioRepo.save(st); n++; }
+                }
+                Notification.show(n == 0 ? "Os módulos já estavam de acordo com o plano"
+                        : "Módulos atualizados em " + n + (n == 1 ? " estúdio" : " estúdios"))
+                        .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+            });
+            c.open();
+        });
+        reaplicar.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
+        reaplicar.setVisible(plano.getModulosIncluidos() != null && !plano.getModulosIncluidos().isBlank());
         dica.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
 
         recarregar.run();
-        dialog.add(new VerticalLayout(noPlano, vazio, linhaAdd, dica));
+        dialog.add(new VerticalLayout(noPlano, vazio, linhaAdd, dica, reaplicar));
         Button billing = new Button("Abrir Billing", e -> { dialog.close(); getUI().ifPresent(ui -> ui.navigate(BillingView.class)); });
         billing.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
         dialog.getFooter().add(billing, new Button("Fechar", e -> dialog.close()));
@@ -348,6 +373,7 @@ public class PlanosSubscricaoView extends VerticalLayout {
         Button confirmar = new Button(faturas > 0 ? "Arquivar" : "Eliminar", e -> {
             for (Studio st : estudios) {
                 st.setPlano(destino.getValue());
+                st.aplicarModulosDoPlano();
                 studioRepo.save(st);
             }
             if (faturas > 0) {

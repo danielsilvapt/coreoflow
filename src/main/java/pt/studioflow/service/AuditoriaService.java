@@ -156,6 +156,10 @@ public class AuditoriaService {
             r.setTipo(tipo);
             if (auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken)) {
                 aplicarUsername(r, auth.getName());
+                String superadmin = ImpersonacaoService.superadminAtual();
+                if (superadmin != null) {
+                    r.setUtilizador(truncar(r.getUtilizador() + " (por " + superadmin + ")", 150));
+                }
                 r.setPapel(auth.getAuthorities().stream().findFirst()
                         .map(GrantedAuthority::getAuthority)
                         .map(a -> a.startsWith("ROLE_") ? a.substring(5) : a)

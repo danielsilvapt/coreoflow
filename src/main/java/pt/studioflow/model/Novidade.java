@@ -41,6 +41,20 @@ public class Novidade {
     @Column(name = "enviada_para")
     private Integer enviadaPara;
 
+    /** Ids dos estúdios a quem foi enviada (separados por vírgula), para a mostrar também na app. */
+    @Column(name = "estudios_ids", columnDefinition = "TEXT")
+    private String estudiosIds;
+
+    public String getEstudiosIds() { return estudiosIds; }
+    public void setEstudiosIds(String v) { this.estudiosIds = v; }
+
+    /** Se foi enviada a este estúdio. */
+    public boolean enviadaAo(Long studioId) {
+        if (estudiosIds == null || studioId == null) return false;
+        for (String id : estudiosIds.split(",")) if (id.trim().equals(String.valueOf(studioId))) return true;
+        return false;
+    }
+
     public Long getId() { return id; }
     public String getTitulo() { return titulo; }
     public void setTitulo(String titulo) { this.titulo = titulo; }

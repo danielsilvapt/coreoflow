@@ -17,6 +17,8 @@ import pt.studioflow.model.Turma;
 
 @Repository
 public interface MensalidadeRepository extends JpaRepository<Mensalidade, Long> {
+    long countByStudio(pt.studioflow.model.Studio studio);
+
     boolean existsByAlunoAndTurmaAndAnoAndMes(Aluno aluno, Turma turma, int ano, Month mes);
 
     // Busca todas as mensalidades de um aluno

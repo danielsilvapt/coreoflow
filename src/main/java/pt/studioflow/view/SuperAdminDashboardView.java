@@ -80,7 +80,14 @@ public class SuperAdminDashboardView extends VerticalLayout {
                                    PedidoSuporteRepository pedidoSuporteRepository,
                                    LeadRepository leadRepository,
                                    NovidadeRepository novidadeRepository,
-                                   LogEntryRepository logEntryRepository) {
+                                   LogEntryRepository logEntryRepository,
+                                   pt.studioflow.service.ClientesService clientesService,
+                                   pt.studioflow.repository.RegistoEmailRepository registoEmailRepository,
+                                   pt.studioflow.service.ResumoSemanalService resumoSemanalService) {
+        this.clientesService = clientesService;
+        this.registoEmailRepository = registoEmailRepository;
+        this.resumoSemanalService = resumoSemanalService;
+        this.avisoPagamentoRef = avisoPagamento;
 
         setWidthFull();
         setPadding(false);
@@ -129,6 +136,11 @@ public class SuperAdminDashboardView extends VerticalLayout {
         add(dash);
     }
 
+    private final pt.studioflow.service.ClientesService clientesService;
+    private final pt.studioflow.repository.RegistoEmailRepository registoEmailRepository;
+    private final pt.studioflow.service.ResumoSemanalService resumoSemanalService;
+    private final AvisoPagamentoEstudioService avisoPagamentoRef;
+
     private record StudioStats(Studio studio, int users, int alunos, int alunosAtivos, int turmas, long ligados) {}
 
     /** Uma linha da lista "precisa da tua atenção". */
@@ -154,7 +166,23 @@ public class SuperAdminDashboardView extends VerticalLayout {
                 e -> getUI().ifPresent(ui -> ui.getPage().reload()));
         atualizar.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
 
-        cab.add(texto, atualizar);
+        Button resumo = new Button("Enviar-me o resumo", VaadinIcon.ENVELOPE_O.create(), e -> {
+            try {
+                resumoSemanalService.enviar(resumoSemanalService.getAdminEmail());
+                com.vaadin.flow.component.notification.Notification.show("Resumo enviado para "
+                        + resumoSemanalService.getAdminEmail()).addThemeVariants(
+                        com.vaadin.flow.component.notification.NotificationVariant.LUMO_SUCCESS);
+            } catch (Exception ex) {
+                com.vaadin.flow.component.notification.Notification.show("Não foi possível enviar: " + ex.getMessage())
+                        .addThemeVariants(com.vaadin.flow.component.notification.NotificationVariant.LUMO_ERROR);
+            }
+        });
+        resumo.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        resumo.setTooltipText("O mesmo resumo chega sozinho todas as segundas-feiras às 8h30.");
+
+        Div botoes = new Div(resumo, atualizar);
+        botoes.getStyle().set("display", "flex").set("gap", "4px").set("flex-wrap", "wrap");
+        cab.add(texto, botoes);
         return cab;
     }
 
@@ -497,6 +525,40 @@ public class SuperAdminDashboardView extends VerticalLayout {
         }
 
         // 10. Novidades em rascunho
+        // Estúdios suspensos por falta de pagamento
+        List<Studio> suspensos = seguro(() -> studios.stream().filter(Studio::isAtivo)
+                .filter(st -> avisoPagamentoRef.situacaoConta(st).suspensa()).toList(), List.of());
+        if (!suspensos.isEmpty()) {
+            tarefas.add(new Tarefa(VaadinIcon.LOCK, "error",
+                    plural(suspensos.size(), "estúdio suspenso", "estúdios suspensos") + " por falta de pagamento",
+                    String.join(", ", suspensos.stream().map(Studio::getNome).toList()), null, "admin/billing"));
+        }
+
+        // Clientes em risco / arranque por concluir
+        List<pt.studioflow.service.ClientesService.Cliente> clientes = seguro(clientesService::clientes, List.of());
+        List<String> emRisco = clientes.stream().filter(c -> c.nivel() == pt.studioflow.service.ClientesService.Nivel.RISCO)
+                .map(c -> c.studio().getNome()).toList();
+        if (!emRisco.isEmpty()) {
+            tarefas.add(new Tarefa(VaadinIcon.HEART, "error",
+                    plural(emRisco.size(), "cliente em risco", "clientes em risco"),
+                    "Pouca utilização da app: " + String.join(", ", emRisco.stream().limit(4).toList())
+                            + (emRisco.size() > 4 ? "…" : ""), null, "admin/clientes"));
+        }
+        long arranque = clientes.stream().filter(c -> !c.onboardingCompleto()).count();
+        if (arranque > 0) {
+            tarefas.add(new Tarefa(VaadinIcon.ROCKET, "info",
+                    plural(arranque, "estúdio com arranque por concluir", "estúdios com arranque por concluir"),
+                    "Turmas, alunos, preçário, mensalidades ou presenças em falta", null, "admin/clientes"));
+        }
+
+        // Falhas de email nos últimos 7 dias
+        long falhasEmail = seguro(() -> registoEmailRepository.contarComFalhasDesde(LocalDateTime.now().minusDays(7)), 0L);
+        if (falhasEmail > 0) {
+            tarefas.add(new Tarefa(VaadinIcon.ENVELOPE_O, "warning",
+                    plural(falhasEmail, "envio de email com falhas", "envios de email com falhas") + " (7 dias)",
+                    "Destinatários que não receberam, com o motivo", null, "admin/falhas-email"));
+        }
+
         long rascunhos = seguro(() -> novidadeRepository.findAll().stream().filter(n -> n.getEnviadaEm() == null).count(), 0L);
         if (rascunhos > 0) {
             tarefas.add(new Tarefa(VaadinIcon.MEGAPHONE, "neutral",

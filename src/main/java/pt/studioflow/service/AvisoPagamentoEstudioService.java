@@ -94,6 +94,58 @@ public class AvisoPagamentoEstudioService {
     public record Resultado(int faturasCriadas, int avisosEnviados, int falhas) {
     }
 
+    /** Dias de atraso a partir dos quais o admin do estúdio vê o aviso na app. */
+    @Value("${app.billing.dias-aviso-atraso:15}")
+    private int diasAvisoAtraso = 15;
+
+    /** Dias de atraso a partir dos quais a conta é suspensa (só estúdios com bloqueio automático). */
+    @Value("${app.billing.dias-suspensao:30}")
+    private int diasSuspensao = 30;
+
+    public enum NivelConta { NORMAL, AVISO, SUSPENSA }
+
+    /** Situação de pagamentos de um estúdio, para avisos e suspensão na app. */
+    public record SituacaoConta(NivelConta nivel, FaturaStudio fatura, long diasAtraso, LocalDate suspendeEm) {
+        public static final SituacaoConta OK = new SituacaoConta(NivelConta.NORMAL, null, 0, null);
+        public boolean suspensa() { return nivel == NivelConta.SUSPENSA; }
+        public boolean aviso() { return nivel == NivelConta.AVISO; }
+    }
+
+    public int getDiasAvisoAtraso() { return diasAvisoAtraso; }
+    public int getDiasSuspensao() { return diasSuspensao; }
+
+    /**
+     * A fatura em atraso mais antiga (por pagar, prazo ultrapassado, sem comprovativo
+     * por confirmar) decide: mais de {@code diasAvisoAtraso} dias = aviso; mais de
+     * {@code diasSuspensao} dias e bloqueio automático ligado = suspensa. "Desbloqueado
+     * até" anula ambos.
+     */
+    public SituacaoConta situacaoConta(Studio studio, LocalDate hoje) {
+        if (studio == null) return SituacaoConta.OK;
+        if (studio.getBillingDesbloqueadoAte() != null && !hoje.isAfter(studio.getBillingDesbloqueadoAte())) {
+            return SituacaoConta.OK;
+        }
+        Optional<FaturaStudio> pior = faturaRepo.findByStudioOrderByAnoDescMesDesc(studio).stream()
+                .filter(f -> f.getEstado() != FaturaStudio.Estado.PAGA && !f.aguardaConfirmacao())
+                .filter(f -> f.getDataVencimento() != null && f.getDataVencimento().isBefore(hoje))
+                .min(Comparator.comparing(FaturaStudio::getDataVencimento));
+        if (pior.isEmpty()) return SituacaoConta.OK;
+        FaturaStudio f = pior.get();
+        long dias = java.time.temporal.ChronoUnit.DAYS.between(f.getDataVencimento(), hoje);
+        LocalDate suspendeEm = studio.isBillingBloqueioAuto() ? f.getDataVencimento().plusDays(diasSuspensao + 1L) : null;
+        if (studio.isBillingBloqueioAuto() && dias > diasSuspensao) {
+            return new SituacaoConta(NivelConta.SUSPENSA, f, dias, suspendeEm);
+        }
+        if (dias > diasAvisoAtraso) return new SituacaoConta(NivelConta.AVISO, f, dias, suspendeEm);
+        return SituacaoConta.OK;
+    }
+
+    public SituacaoConta situacaoConta(Studio studio) {
+        if (studio == null) return SituacaoConta.OK;
+        Studio atual = studioRepo.findById(studio.getId()).orElse(studio);
+        return situacaoConta(atual, LocalDate.now(LISBOA));
+    }
+
     /**
      * Dia 3 de cada mês, 9h de Lisboa: cria as faturas do mês (sem avisar os estúdios) e
      * envia ao superadmin a lista dos recibos por emitir, para os carregar até dia 5.
