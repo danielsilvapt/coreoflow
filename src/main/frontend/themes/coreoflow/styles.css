@@ -2550,3 +2550,111 @@ html[theme~='dark'] .cf-kiosk-app-logo { filter: brightness(0) invert(1) opacity
   html .stat-value, html .fin-value { font-size: 1.5rem; }
   .cf-login-card { padding: var(--lumo-space-l) var(--lumo-space-m); border-radius: var(--lumo-border-radius-l); }
 }
+
+/* ---------- Dashboard do superadmin (SuperAdminDashboardView) ---------- */
+/* Cartão de faturação em destaque: recebido / por receber / próximo vencimento */
+html .cf-sa-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lumo-space-m);
+  padding: var(--lumo-space-l);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--cf-teal) 9%, var(--cf-surface)) 0%, var(--cf-surface) 60%);
+  border-color: color-mix(in srgb, var(--cf-teal) 26%, var(--cf-border));
+  box-shadow: var(--cf-shadow-md);
+}
+html .cf-sa-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: var(--cf-brand-gradient);
+}
+.cf-sa-hero-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lumo-space-s) var(--lumo-space-m);
+}
+.cf-sa-hero-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lumo-space-s); min-width: 0; }
+.cf-sa-hero-title h3 {
+  margin: 0;
+  font-size: var(--lumo-font-size-l);
+  font-weight: var(--cf-weight-bold);
+  letter-spacing: var(--cf-tracking-tight);
+  color: var(--cf-text-strong);
+}
+.cf-sa-hero-title > vaadin-icon {
+  width: 36px;
+  height: 36px;
+  padding: 8px;
+  box-sizing: border-box;
+  flex: none;
+  border-radius: var(--lumo-border-radius-m);
+  background: var(--cf-success-bg);
+  color: var(--cf-success-text);
+}
+.cf-sa-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--lumo-space-m);
+}
+.cf-sa-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: var(--lumo-space-m);
+  box-sizing: border-box;
+  border-radius: var(--lumo-border-radius-m);
+  border: 1px solid var(--cf-border);
+  background: color-mix(in srgb, var(--cf-surface) 75%, transparent);
+}
+.cf-sa-metric-value {
+  font-size: 2rem;
+  font-weight: var(--cf-weight-bold);
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--cf-text-strong);
+}
+.cf-sa-metric-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--lumo-font-size-s);
+  line-height: 1.4;
+  color: var(--cf-text-secondary);
+}
+.cf-sa-progress { display: flex; flex-direction: column; gap: 6px; }
+.cf-sa-progress vaadin-progress-bar { margin: 0; }
+.cf-sa-progress-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px var(--lumo-space-m);
+  font-size: var(--lumo-font-size-s);
+  color: var(--cf-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.cf-sa-progress-text .cf-semibold { color: var(--cf-text-strong); }
+.cf-sa-list-title {
+  margin-bottom: calc(var(--lumo-space-s) * -1);
+  font-size: 11px;
+  font-weight: var(--cf-weight-bold);
+  letter-spacing: var(--cf-tracking-caps);
+  text-transform: uppercase;
+  color: var(--cf-text-tertiary);
+}
+html .cf-sa-hero vaadin-button.cf-dash-more { margin-top: calc(var(--lumo-space-s) * -1); }
+/* Resumo por estúdio: a grelha encosta às margens do cartão */
+html .cf-sa-studios { padding: var(--lumo-space-xs); overflow: hidden; }
+.cf-sa-studios .cf-cell-sub { display: block; }
+@media (max-width: 600px) {
+  html .cf-sa-hero { padding: var(--lumo-space-m); }
+  .cf-sa-metric { padding: var(--lumo-space-s) var(--lumo-space-m); }
+  .cf-sa-metric-value { font-size: 1.625rem; }
+}
