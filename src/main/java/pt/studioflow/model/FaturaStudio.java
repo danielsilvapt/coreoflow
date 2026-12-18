@@ -51,6 +51,10 @@ public class FaturaStudio {
     @Column(name = "aviso_enviado_em")
     private java.time.LocalDateTime avisoEnviadoEm;
 
+    /** Lembrete de pagamento em atraso (dia 15), enviado uma única vez. */
+    @Column(name = "lembrete_enviado_em")
+    private java.time.LocalDateTime lembreteEnviadoEm;
+
     /** "MENSAL" (nulo) ou "ANUAL": uma fatura anual cobre 12 meses a partir de ano/mes. */
     @Column(name = "periodicidade")
     private String periodicidade;
@@ -118,4 +122,6 @@ public class FaturaStudio {
     public void setEstado(Estado estado) { this.estado = estado; }
     public java.time.LocalDateTime getAvisoEnviadoEm() { return avisoEnviadoEm; }
     public void setAvisoEnviadoEm(java.time.LocalDateTime avisoEnviadoEm) { this.avisoEnviadoEm = avisoEnviadoEm; }
+    public java.time.LocalDateTime getLembreteEnviadoEm() { return lembreteEnviadoEm; }
+    public void setLembreteEnviadoEm(java.time.LocalDateTime lembreteEnviadoEm) { this.lembreteEnviadoEm = lembreteEnviadoEm; }
 }

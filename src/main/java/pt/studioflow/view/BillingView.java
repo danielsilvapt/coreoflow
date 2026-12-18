@@ -292,7 +292,8 @@ public class BillingView extends VerticalLayout {
             if (!l.faturaDoMes(mes)) return new Span("");
             FaturaStudio f = l.fatura();
             if (f.getAvisoEnviadoEm() != null) {
-                Span s = new Span("Enviado " + pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm().toLocalDate()));
+                Span s = new Span("Enviado " + pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm().toLocalDate())
+                        + (f.getLembreteEnviadoEm() != null ? " · lembrete " + pt.studioflow.util.DataUtil.formatar(f.getLembreteEnviadoEm().toLocalDate()) : ""));
                 s.getStyle().set("font-size", "13px").set("color", "var(--cf-text-secondary)");
                 return s;
             }
@@ -484,8 +485,9 @@ public class BillingView extends VerticalLayout {
                 .setComparator(FaturaStudio::getInicio);
         gridPorPagar.addColumn(f -> String.format("%.2f €", f.getValor())).setHeader("Valor").setAutoWidth(true)
                 .setComparator(FaturaStudio::getValor);
-        gridPorPagar.addColumn(f -> f.getAvisoEnviadoEm() != null
-                ? pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm().toLocalDate()) : "Não enviado")
+        gridPorPagar.addColumn(f -> f.getAvisoEnviadoEm() == null ? "Não enviado"
+                : pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm().toLocalDate())
+                  + (f.getLembreteEnviadoEm() != null ? " · lembrete " + pt.studioflow.util.DataUtil.formatar(f.getLembreteEnviadoEm().toLocalDate()) : ""))
                 .setHeader("Aviso").setAutoWidth(true);
         gridPorPagar.addComponentColumn(this::celulaPagamento).setHeader("Pagamento").setWidth("290px").setFlexGrow(0);
         gridPorPagar.addComponentColumn(f -> menuLinha(f.getStudio(), f)).setWidth("80px").setFlexGrow(0);
