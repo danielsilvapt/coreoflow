@@ -410,4 +410,39 @@ class AvisoPagamentoEstudioServiceTest {
         assertThat(m.getSubject()).isEqualTo("CoreoFlow — Lembrete: pagamento de janeiro de 2027 em atraso");
         assertThat(texto(m)).contains("Ainda não recebemos o pagamento da mensalidade").contains("ultrapassado");
     }
+
+    @Test
+    void situacaoContaAvisoDepoisDe15DiasESuspensaoSoComBloqueio() {
+        Studio st = studio(false, null);
+        FaturaStudio f = fatura(st, YearMonth.of(2027, 1), false);
+        f.setDataVencimento(LocalDate.of(2027, 1, 10));
+        when(faturaRepo.findByStudioOrderByAnoDescMesDesc(st)).thenReturn(faturas);
+
+        assertThat(service.situacaoConta(st, LocalDate.of(2027, 1, 20)).nivel())
+                .isEqualTo(AvisoPagamentoEstudioService.NivelConta.NORMAL);
+        assertThat(service.situacaoConta(st, LocalDate.of(2027, 1, 26)).nivel())
+                .isEqualTo(AvisoPagamentoEstudioService.NivelConta.AVISO);
+        // sem bloqueio automático nunca suspende
+        assertThat(service.situacaoConta(st, LocalDate.of(2027, 3, 1)).nivel())
+                .isEqualTo(AvisoPagamentoEstudioService.NivelConta.AVISO);
+
+        st.setBillingBloqueioAuto(true);
+        var sc = service.situacaoConta(st, LocalDate.of(2027, 2, 10));
+        assertThat(sc.nivel()).isEqualTo(AvisoPagamentoEstudioService.NivelConta.SUSPENSA);
+        assertThat(sc.diasAtraso()).isEqualTo(31);
+        assertThat(sc.suspendeEm()).isEqualTo(LocalDate.of(2027, 2, 10));
+
+        // comprovativo enviado pelo estúdio repõe o acesso
+        f.setComprovativoEstudioEm(java.time.LocalDateTime.of(2027, 2, 10, 10, 0));
+        assertThat(service.situacaoConta(st, LocalDate.of(2027, 2, 10)).nivel())
+                .isEqualTo(AvisoPagamentoEstudioService.NivelConta.NORMAL);
+
+        // "sem avisos nem suspensão até"
+        f.setComprovativoEstudioEm(null);
+        st.setBillingDesbloqueadoAte(LocalDate.of(2027, 2, 28));
+        assertThat(service.situacaoConta(st, LocalDate.of(2027, 2, 20)).nivel())
+                .isEqualTo(AvisoPagamentoEstudioService.NivelConta.NORMAL);
+        assertThat(service.situacaoConta(st, LocalDate.of(2027, 3, 1)).nivel())
+                .isEqualTo(AvisoPagamentoEstudioService.NivelConta.SUSPENSA);
+    }
 }

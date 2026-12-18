@@ -16,6 +16,8 @@ import pt.studioflow.model.Turma;
 
 @Repository
 public interface TurmaRepository extends JpaRepository<Turma, Long> {
+    long countByStudio(pt.studioflow.model.Studio studio);
+
 
     @Query("""
                 select distinct t

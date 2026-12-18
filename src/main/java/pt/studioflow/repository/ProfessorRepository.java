@@ -12,6 +12,8 @@ import pt.studioflow.model.Studio;
 import pt.studioflow.model.Professor;
 
 public interface ProfessorRepository extends JpaRepository<Professor, Long> {
+    long countByStudio(pt.studioflow.model.Studio studio);
+
 
     Optional<Professor> findByEmail(String email);
 

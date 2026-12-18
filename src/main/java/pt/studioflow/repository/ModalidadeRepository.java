@@ -8,6 +8,8 @@ import pt.studioflow.model.Modalidade;
 
 @Repository
 public interface ModalidadeRepository extends JpaRepository<Modalidade, Long> {
+    long countByStudio(pt.studioflow.model.Studio studio);
+
     // Métodos personalizados podem ser adicionados aqui
     Modalidade findByCodigo(String codigo);
 
