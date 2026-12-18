@@ -2,6 +2,7 @@ package pt.studioflow.model;
 
 import jakarta.persistence.*;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "fatura_studio")
@@ -65,6 +66,15 @@ public class FaturaStudio {
     /** Nome do ficheiro do comprovativo de pagamento (nulo = sem). O conteúdo está em ComprovativoStudio. */
     @Column(name = "comprovativo_nome")
     private String comprovativoNome;
+
+    /** Quando o estúdio enviou o comprovativo pela app (nulo = não enviou). Fica até confirmarmos o pagamento. */
+    @Column(name = "comprovativo_estudio_em")
+    private LocalDateTime comprovativoEstudioEm;
+
+    public LocalDateTime getComprovativoEstudioEm() { return comprovativoEstudioEm; }
+    public void setComprovativoEstudioEm(LocalDateTime v) { this.comprovativoEstudioEm = v; }
+    /** Por pagar, mas o estúdio já enviou o comprovativo: falta confirmar. */
+    public boolean aguardaConfirmacao() { return estado != Estado.PAGA && comprovativoEstudioEm != null; }
 
     public String getComprovativoNome() { return comprovativoNome; }
     public void setComprovativoNome(String comprovativoNome) { this.comprovativoNome = comprovativoNome; }

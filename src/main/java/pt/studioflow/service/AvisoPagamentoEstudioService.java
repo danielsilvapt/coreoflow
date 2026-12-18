@@ -207,6 +207,51 @@ public class AvisoPagamentoEstudioService {
         return faturaRepo.save(fatura);
     }
 
+    /**
+     * O estúdio envia o comprovativo pela app: guarda-o, marca a fatura como "a aguardar
+     * confirmação" e avisa o superadmin por email (com o comprovativo em anexo). A fatura
+     * só passa a paga quando o superadmin confirmar.
+     */
+    @Transactional
+    public FaturaStudio comprovativoDoEstudio(FaturaStudio fatura, Anexo a, String enviadoPor) {
+        if (fatura.getEstado() == FaturaStudio.Estado.PAGA) {
+            throw new IllegalStateException("Esta fatura já está paga.");
+        }
+        fatura.setComprovativoEstudioEm(LocalDateTime.now(LISBOA));
+        FaturaStudio f = guardarComprovativo(fatura, a);
+        try {
+            notificarComprovativo(f, a, enviadoPor);
+        } catch (Exception e) {
+            System.err.println("Comprovativo do estúdio: falha ao avisar o superadmin: " + e.getMessage());
+        }
+        return f;
+    }
+
+    private void notificarComprovativo(FaturaStudio f, Anexo a, String enviadoPor) throws Exception {
+        if (adminEmail == null || adminEmail.isBlank()) return;
+        MimeMessage msg = mailSender.createMimeMessage();
+        MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
+        h.setFrom(mailFrom, "CoreoFlow");
+        h.setTo(adminEmail.trim());
+        String est = f.getStudio().getNome();
+        h.setSubject("CoreoFlow — " + est + " enviou o comprovativo de " + descricaoPeriodo(f));
+        String txt = est + " enviou pela app o comprovativo de pagamento de " + descricaoPeriodo(f)
+                + " (" + euros(f.getValor()) + ")" + (enviadoPor != null ? ", por " + enviadoPor : "") + ".\n\n"
+                + "Confirme o pagamento em Billing (\"Marcar paga\").\n";
+        String html = "<div style=\"font-family:Arial,Helvetica,sans-serif;color:#1f2937\">"
+                + "<p><b>" + esc(est) + "</b> enviou pela app o comprovativo de pagamento de <b>"
+                + esc(descricaoPeriodo(f)) + "</b> (" + euros(f.getValor()) + ")"
+                + (enviadoPor != null ? ", por " + esc(enviadoPor) : "") + ".</p>"
+                + "<p>Confirme o pagamento em <b>Billing</b> (\"Marcar paga\"). O comprovativo segue em anexo.</p></div>";
+        h.setText(txt, html);
+        h.addAttachment(a.nome(), new ByteArrayResource(a.dados()), a.tipo() != null ? a.tipo() : "application/octet-stream");
+        mailSender.send(msg);
+    }
+
+    public String getIban() { return iban; }
+    public String getTitular() { return titular; }
+    public String getEmailComprovativo() { return emailComprovativo(); }
+
     /** Elimina a fatura, o seu recibo e o comprovativo. */
     @Transactional
     public void eliminarFatura(FaturaStudio fatura) {
