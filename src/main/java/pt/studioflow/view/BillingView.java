@@ -59,6 +59,7 @@ public class BillingView extends VerticalLayout {
     private final AlunoRepository alunoRepo;
     private final AvisoPagamentoEstudioService avisoPagamento;
     private final PlanoSubscricaoRepository planoRepo;
+    private final pt.studioflow.service.RelatorioBillingService relatorio;
     private Grid<AvisoPagamentoEstudioService.LinhaEstudioMes> gridMes;
     private Grid<FaturaStudio> gridPorPagar;
     private Grid<Studio> gridEstudios;
@@ -75,7 +76,9 @@ public class BillingView extends VerticalLayout {
                        StudioRepository studioRepo,
                        AlunoRepository alunoRepo,
                        AvisoPagamentoEstudioService avisoPagamento,
-                       PlanoSubscricaoRepository planoRepo) {
+                       PlanoSubscricaoRepository planoRepo,
+                       pt.studioflow.service.RelatorioBillingService relatorio) {
+        this.relatorio = relatorio;
         this.faturaRepo = faturaRepo;
         this.studioRepo = studioRepo;
         this.alunoRepo = alunoRepo;
@@ -95,6 +98,7 @@ public class BillingView extends VerticalLayout {
         var raiz = mais.addItem(new HorizontalLayout(new Span("Mais"), VaadinIcon.CHEVRON_DOWN_SMALL.create()));
         raiz.getSubMenu().addItem("Testar aviso para o meu email…", e -> abrirExemplo());
         raiz.getSubMenu().addItem("Enviar-me agora o lembrete de recibos", e -> enviarLembreteRecibos());
+        raiz.getSubMenu().addItem("Exportar recebimentos do ano (Excel)…", e -> abrirExportacaoAnual());
         raiz.getSubMenu().addItem("Planos de subscrição", e -> getUI().ifPresent(ui -> ui.navigate(PlanosSubscricaoView.class)));
         HorizontalLayout topo = new HorizontalLayout(titulo, mais);
         topo.setWidthFull();
@@ -779,9 +783,22 @@ public class BillingView extends VerticalLayout {
                 ? st.getEmailContacto() : "— sem email, não recebe avisos"));
         info.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
 
-        FormLayout form = new FormLayout(plano, periodicidade, inicio, valor, recibo, nif, notas);
+        Checkbox bloqueio = new Checkbox("Suspender o acesso se houver uma fatura em atraso há mais de "
+                + avisoPagamento.getDiasSuspensao() + " dias");
+        bloqueio.setValue(st.isBillingBloqueioAuto());
+        bloqueio.setTooltipText("A equipa do estúdio só consegue abrir a página da subscrição até pagar ou enviar o "
+                + "comprovativo. Alunos e kiosk não são afetados. Com mais de " + avisoPagamento.getDiasAvisoAtraso()
+                + " dias de atraso o admin vê sempre um aviso.");
+        DatePicker desbloqueado = new DatePicker("Sem avisos nem suspensão até");
+        desbloqueado.setLocale(new Locale("pt", "PT"));
+        desbloqueado.setValue(st.getBillingDesbloqueadoAte());
+        desbloqueado.setClearButtonVisible(true);
+        desbloqueado.setHelperText("Para dar mais tempo a um estúdio (acordo de pagamento).");
+
+        FormLayout form = new FormLayout(plano, periodicidade, inicio, valor, recibo, nif, bloqueio, desbloqueado, notas);
         form.setResponsiveSteps(new FormLayout.ResponsiveStep("0", 1), new FormLayout.ResponsiveStep("440px", 2));
         form.setColspan(plano, 2);
+        form.setColspan(bloqueio, 2);
         form.setColspan(notas, 2);
         d.add(form, info);
 
@@ -793,13 +810,18 @@ public class BillingView extends VerticalLayout {
                 return;
             }
             boolean tinhaPlano = st.getPlano() != null;
+            boolean mudouPlano = plano.getValue() != null && (st.getPlano() == null
+                    || !Objects.equals(st.getPlano().getId(), plano.getValue().getId()));
             st.setPlano(plano.getValue());
+            if (mudouPlano) st.aplicarModulosDoPlano();
             st.setBillingPeriodicidade(anual ? "ANUAL" : "MENSAL");
             st.setBillingInicio(inicio.getValue());
             st.setBillingValor(valor.getValue() != null ? Math.round(valor.getValue() * 100) / 100.0 : null);
             st.setBillingNecessitaRecibo(recibo.getValue());
             st.setBillingNif(nif.getValue().isBlank() ? null : nif.getValue().trim());
             st.setBillingNotas(notas.getValue().isBlank() ? null : notas.getValue().trim());
+            st.setBillingBloqueioAuto(bloqueio.getValue());
+            st.setBillingDesbloqueadoAte(desbloqueado.getValue());
             studioRepo.save(st);
             d.close();
             atualizar();
@@ -1173,5 +1195,43 @@ public class BillingView extends VerticalLayout {
                 .sorted(Comparator.comparing((Studio st) -> st.getPlano() == null)
                         .thenComparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER))
                 .toList());
+    }
+
+    /** Excel com tudo o que foi recebido num ano, por estúdio e por mês (para o contabilista). */
+    private void abrirExportacaoAnual() {
+        Dialog d = new Dialog();
+        d.setHeaderTitle("Exportar recebimentos");
+        d.setWidth("420px");
+        int esteAno = LocalDate.now(LISBOA).getYear();
+        Select<Integer> ano = new Select<>();
+        ano.setLabel("Ano");
+        ano.setItems(esteAno, esteAno - 1, esteAno - 2);
+        ano.setValue(LocalDate.now(LISBOA).getMonthValue() == 1 ? esteAno - 1 : esteAno);
+        Span resumo = new Span();
+        resumo.getStyle().set("font-size", "13px").set("color", "var(--cf-text-secondary)");
+        com.vaadin.flow.component.html.Anchor link = new com.vaadin.flow.component.html.Anchor();
+        link.getElement().setAttribute("download", true);
+        Button descarregar = new Button("Descarregar Excel", VaadinIcon.DOWNLOAD.create());
+        descarregar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        link.add(descarregar);
+        Runnable atualizar = () -> {
+            int a = ano.getValue();
+            var pagas = relatorio.pagasNoAno(a);
+            resumo.setText(pagas.size() + (pagas.size() == 1 ? " pagamento" : " pagamentos") + String.format(
+                    " em %d, total %.2f €. Inclui uma folha por estúdio e mês.", a,
+                    pagas.stream().mapToDouble(FaturaStudio::getValor).sum()));
+            link.setHref(new com.vaadin.flow.server.StreamResource("CoreoFlow_recebimentos_" + a + ".xlsx", () -> {
+                try {
+                    return new java.io.ByteArrayInputStream(relatorio.excelAno(a));
+                } catch (Exception ex) {
+                    throw new IllegalStateException(ex);
+                }
+            }));
+        };
+        ano.addValueChangeListener(e -> atualizar.run());
+        atualizar.run();
+        d.add(new VerticalLayout(ano, resumo) {{ setPadding(false); }});
+        d.getFooter().add(new Button("Fechar", e -> d.close()), link);
+        d.open();
     }
 }

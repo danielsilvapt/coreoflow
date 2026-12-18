@@ -2658,3 +2658,22 @@ html .cf-sa-studios { padding: var(--lumo-space-xs); overflow: hidden; }
   .cf-sa-metric { padding: var(--lumo-space-s) var(--lumo-space-m); }
   .cf-sa-metric-value { font-size: 1.625rem; }
 }
+
+/* ---- Superadmin: "ver como", aviso de pagamento em atraso, novidades na app ---- */
+.cf-ver-como {
+  margin-left: var(--lumo-space-s);
+  background: color-mix(in srgb, #8e44ad 18%, transparent);
+  color: #8e44ad;
+  border: 1px solid color-mix(in srgb, #8e44ad 45%, transparent);
+  font-weight: var(--cf-weight-semibold);
+}
+html[theme~="dark"] .cf-ver-como { color: #d2a8f0; }
+.cf-aviso-billing {
+  background: var(--cf-error-bg);
+  color: var(--cf-error-text);
+  border-bottom-color: var(--cf-error-border);
+  cursor: pointer;
+}
+.cf-aviso-billing:hover { text-decoration: underline; }
+.cf-novidade-app { font-size: var(--lumo-font-size-m); line-height: 1.55; color: var(--lumo-body-text-color); }
+.cf-novidade-app ul { padding-left: 20px; }

@@ -41,8 +41,11 @@ class NovidadeServiceTest {
         return n;
     }
 
+    private static long proximoId = 1;
+
     private static Studio studio(String nome, String email) {
         Studio s = new Studio();
+        s.setId(proximoId++);
         s.setNome(nome);
         s.setEmailContacto(email);
         return s;
@@ -70,6 +73,7 @@ class NovidadeServiceTest {
         assertThat(m.getSubject()).isEqualTo("Novidades CoreoFlow — Melhorias");
         assertThat(n.getEnviadaEm()).isNotNull();
         assertThat(n.getEnviadaPara()).isEqualTo(2);
+        assertThat(n.getEstudiosIds()).matches("\\d+,\\d+");
         verify(repo).save(n);
     }
 

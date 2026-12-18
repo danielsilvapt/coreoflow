@@ -85,6 +85,14 @@ public class Studio {
     @Column(name = "billing_notas", columnDefinition = "TEXT")
     private String billingNotas;
 
+    /** Suspende o acesso da equipa quando uma fatura fica muito tempo em atraso (opt-in). */
+    @Column(name = "billing_bloqueio_auto")
+    private Boolean billingBloqueioAuto;
+
+    /** Ignora avisos e suspensão por atraso até esta data (inclusive). */
+    @Column(name = "billing_desbloqueado_ate")
+    private java.time.LocalDate billingDesbloqueadoAte;
+
     /**
      * Módulos ativos — lista separada por vírgulas dos valores de StudioModulo.
      * Nulo ou vazio = todos os módulos ativos (retrocompatibilidade).
@@ -731,7 +739,22 @@ public class Studio {
     public void setBillingNif(String v) { this.billingNif = v; }
     public String getBillingNotas() { return billingNotas; }
     public void setBillingNotas(String v) { this.billingNotas = v; }
+    public boolean isBillingBloqueioAuto() { return Boolean.TRUE.equals(billingBloqueioAuto); }
+    public void setBillingBloqueioAuto(Boolean v) { this.billingBloqueioAuto = v; }
+    public java.time.LocalDate getBillingDesbloqueadoAte() { return billingDesbloqueadoAte; }
+    public void setBillingDesbloqueadoAte(java.time.LocalDate v) { this.billingDesbloqueadoAte = v; }
     public void setPlano(PlanoSubscricao plano) { this.plano = plano; }
+
+    /**
+     * Passa a usar os módulos incluídos no plano (se o plano os definir).
+     * Devolve true se os módulos mudaram.
+     */
+    public boolean aplicarModulosDoPlano() {
+        if (plano == null || plano.getModulosIncluidos() == null || plano.getModulosIncluidos().isBlank()) return false;
+        if (plano.getModulosIncluidos().equals(modulosAtivos)) return false;
+        modulosAtivos = plano.getModulosIncluidos();
+        return true;
+    }
 
     public String getModulosAtivos() { return modulosAtivos; }
     public void setModulosAtivos(String modulosAtivos) { this.modulosAtivos = modulosAtivos; }

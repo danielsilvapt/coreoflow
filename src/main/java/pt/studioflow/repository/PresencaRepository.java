@@ -15,6 +15,8 @@ import pt.studioflow.model.Studio;
 import pt.studioflow.model.Turma;
 
 public interface PresencaRepository extends JpaRepository<Presenca, Long> {
+    long countByTurmaStudio(pt.studioflow.model.Studio studio);
+
 
     Optional<Presenca> findByAlunoAndTurmaAndData(
             Aluno aluno, Turma turma, LocalDate data);

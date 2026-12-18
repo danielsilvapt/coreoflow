@@ -17,6 +17,8 @@ import pt.studioflow.model.Turma;
 
 @Repository
 public interface AlunoRepository extends JpaRepository<Aluno, Long> {
+    long countByStudio(pt.studioflow.model.Studio studio);
+
 
     // ===================== MULTI-TENANT =====================
 

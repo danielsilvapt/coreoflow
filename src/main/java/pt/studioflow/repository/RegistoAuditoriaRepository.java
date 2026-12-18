@@ -85,4 +85,21 @@ public interface RegistoAuditoriaRepository extends JpaRepository<RegistoAuditor
     @Modifying
     @Query("DELETE FROM RegistoAuditoria r WHERE r.data < :data")
     int apagarAnterioresA(@Param("data") LocalDateTime data);
+
+    /**
+     * [studioId, tipo, contagem, última data] por estúdio e tipo desde uma data. Conta só a
+     * equipa do estúdio: exclui o superadmin (também quando "vê como"), e as tarefas automáticas.
+     */
+    @Query("SELECT r.studioId, r.tipo, COUNT(r), MAX(r.data) FROM RegistoAuditoria r "
+            + "WHERE r.data >= :desde AND r.studioId IS NOT NULL "
+            + "AND (r.papel IS NULL OR r.papel <> 'SUPERADMIN') AND (r.utilizador IS NULL OR (r.utilizador <> 'sistema' AND r.utilizador NOT LIKE '%(por %')) "
+            + "GROUP BY r.studioId, r.tipo")
+    List<Object[]> atividadePorEstudio(@Param("desde") LocalDateTime desde);
+
+    /** [studioId, última data] de qualquer atividade, por estúdio. */
+    @Query("SELECT r.studioId, MAX(r.data) FROM RegistoAuditoria r WHERE r.studioId IS NOT NULL "
+            + "AND r.tipo <> pt.studioflow.model.RegistoAuditoria.Tipo.LOGIN_FALHADO "
+            + "AND (r.papel IS NULL OR r.papel <> 'SUPERADMIN') AND (r.utilizador IS NULL OR (r.utilizador <> 'sistema' AND r.utilizador NOT LIKE '%(por %')) "
+            + "GROUP BY r.studioId")
+    List<Object[]> ultimaAtividadePorEstudio();
 }

@@ -55,6 +55,10 @@ public class NovidadeService {
     public Resultado enviarAEstudios(Novidade n, Collection<Studio> estudios) {
         int ok = 0;
         List<String> falhas = new ArrayList<>();
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        if (n.getEstudiosIds() != null && !n.getEstudiosIds().isBlank()) {
+            for (String id : n.getEstudiosIds().split(",")) ids.add(id.trim());
+        }
         for (Studio st : estudios) {
             String email = st.getEmailContacto();
             if (email == null || email.isBlank()) {
@@ -64,6 +68,7 @@ public class NovidadeService {
             try {
                 enviar(n, email.trim(), st.getNome(), false);
                 ok++;
+                if (st.getId() != null) ids.add(String.valueOf(st.getId()));
             } catch (Exception e) {
                 falhas.add(st.getNome() + " (" + e.getMessage() + ")");
             }
@@ -71,6 +76,7 @@ public class NovidadeService {
         if (ok > 0) {
             n.setEnviadaEm(LocalDateTime.now(LISBOA));
             n.setEnviadaPara(ok);
+            n.setEstudiosIds(String.join(",", ids));
             repo.save(n);
         }
         return new Resultado(ok, falhas);
@@ -98,6 +104,13 @@ public class NovidadeService {
 
     /** HTML do email (também usado na pré-visualização). */
     public String html(Novidade n, String nomeEstudio) {
+        String corpo = corpoHtml(n);
+        String etiqueta = n.getTipo() == Novidade.Tipo.NOVIDADE ? "Novidades" : "Comunicado";
+        return htmlEmail(n, nomeEstudio, corpo, etiqueta);
+    }
+
+    /** Só o texto (parágrafos, listas e negrito), sem cabeçalho nem rodapé: para mostrar na app. */
+    public static String corpoHtml(Novidade n) {
         StringBuilder corpo = new StringBuilder();
         String texto = n.getTexto() == null ? "" : n.getTexto().replace("\r", "");
         for (String bloco : texto.split("\n\\s*\n")) {
@@ -120,7 +133,10 @@ public class NovidadeService {
                 corpo.append("</p>");
             }
         }
-        String etiqueta = n.getTipo() == Novidade.Tipo.NOVIDADE ? "Novidades" : "Comunicado";
+        return corpo.toString();
+    }
+
+    private String htmlEmail(Novidade n, String nomeEstudio, String corpo, String etiqueta) {
         return "<div style=\"background:#f3f5fa;padding:24px 12px\">"
                 + "<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#1f2937;"
                 + "background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb\">"

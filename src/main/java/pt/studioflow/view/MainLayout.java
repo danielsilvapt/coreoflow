@@ -51,7 +51,7 @@ import java.util.Optional;
 
 @Route("")
 @PermitAll
-public class MainLayout extends AppLayout {
+public class MainLayout extends AppLayout implements com.vaadin.flow.router.BeforeEnterObserver {
 
         private final UserRepository userRepository;
         private final AuthService authService;
@@ -65,6 +65,10 @@ public class MainLayout extends AppLayout {
         private final pt.studioflow.service.AulaExperimentalService aulaExperimentalService;
         private final LeadRepository leadRepository;
         private final pt.studioflow.repository.ContaPortalRepository contaPortalRepository;
+        private final pt.studioflow.service.AvisoPagamentoEstudioService billingService;
+        private final pt.studioflow.service.ImpersonacaoService impersonacaoService;
+        private final pt.studioflow.repository.NovidadeRepository novidadeRepository;
+        private String avisoBillingTexto;
 
 
         // Cores da Identidade Visual Renovada
@@ -86,8 +90,14 @@ public class MainLayout extends AppLayout {
                         LeadRepository leadRepository,
                         pt.studioflow.repository.ContaPortalRepository contaPortalRepository,
                         pt.studioflow.service.SuporteService suporteService,
-                        pt.studioflow.service.AulaExperimentalService aulaExperimentalService) {
+                        pt.studioflow.service.AulaExperimentalService aulaExperimentalService,
+                        pt.studioflow.service.AvisoPagamentoEstudioService billingService,
+                        pt.studioflow.service.ImpersonacaoService impersonacaoService,
+                        pt.studioflow.repository.NovidadeRepository novidadeRepository) {
                 this.aulaExperimentalService = aulaExperimentalService;
+                this.billingService = billingService;
+                this.impersonacaoService = impersonacaoService;
+                this.novidadeRepository = novidadeRepository;
                 this.userRepository = userRepository;
                 this.authService = authService;
                 authService.initTenantContext(); // Inicializa o TenantContext para esta sessão
@@ -102,8 +112,10 @@ public class MainLayout extends AppLayout {
                 this.suporteService = suporteService;
 
                 injectGlobalStyles();
+                prepararAvisoBilling();
                 createHeader();
                 createDrawer();
+                mostrarNovidadeNaApp();
 
                 handleAutoRedirection();
         }
@@ -192,6 +204,16 @@ public class MainLayout extends AppLayout {
                 });
 
                 HorizontalLayout leftLayout = new HorizontalLayout(toggle, logo);
+                if (pt.studioflow.service.ImpersonacaoService.ativo()) {
+                        Button voltar = new Button("A ver como " + pt.studioflow.service.ImpersonacaoService.estudioAtual()
+                                        + " · Voltar ao superadmin", VaadinIcon.ARROW_BACKWARD.create(), e -> {
+                                impersonacaoService.sair();
+                                UI.getCurrent().getPage().setLocation("/admin/dashboard");
+                        });
+                        voltar.addClassName("cf-ver-como");
+                        voltar.addThemeVariants(ButtonVariant.LUMO_SMALL);
+                        leftLayout.add(voltar);
+                }
                 leftLayout.setAlignItems(Alignment.CENTER);
                 leftLayout.setSpacing(true);
 
@@ -345,21 +367,110 @@ public class MainLayout extends AppLayout {
 
         @Override
         public void showRouterLayoutContent(com.vaadin.flow.component.HasElement content) {
-                if (avisoGlobalTexto == null || avisoGlobalTexto.isBlank() || content == null) {
+                java.util.List<com.vaadin.flow.component.Component> faixas = new java.util.ArrayList<>();
+                if (avisoBillingTexto != null && content != null && !(content instanceof SubscricaoEstudioView)
+                                && !(content instanceof ContaSuspensaView)) {
+                        Span b = new Span("⚠️  " + avisoBillingTexto);
+                        b.addClassNames("cf-aviso-global", "cf-aviso-billing");
+                        b.addClickListener(e -> UI.getCurrent().navigate(SubscricaoEstudioView.class));
+                        faixas.add(b);
+                }
+                if (avisoGlobalTexto != null && !avisoGlobalTexto.isBlank()) {
+                        Span aviso = new Span("📢  " + avisoGlobalTexto);
+                        aviso.addClassName("cf-aviso-global");
+                        faixas.add(aviso);
+                }
+                if (faixas.isEmpty() || content == null) {
                         super.showRouterLayoutContent(content);
                         return;
                 }
-                Span aviso = new Span("📢  " + avisoGlobalTexto);
-                aviso.addClassName("cf-aviso-global");
-
                 com.vaadin.flow.component.html.Div wrap = new com.vaadin.flow.component.html.Div();
                 wrap.setSizeFull();
                 wrap.addClassName("cf-aviso-wrap");
-                wrap.add(aviso);
+                faixas.forEach(wrap::add);
                 content.getElement().getStyle().set("flex", "1 1 auto").set("min-height", "0")
                                 .set("height", "auto");
                 wrap.getElement().appendChild(content.getElement());
                 super.showRouterLayoutContent(wrap);
+        }
+
+        private boolean temPapel(String... papeis) {
+                Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+                if (auth == null) return false;
+                for (String p : papeis) if (hasRole(auth, p)) return true;
+                return false;
+        }
+
+        /** Faixa para o admin do estúdio quando há uma fatura CoreoFlow muito atrasada. */
+        private void prepararAvisoBilling() {
+                try {
+                        Studio st = TenantContext.getCurrentStudio();
+                        if (st == null || !temPapel("ROLE_ADMIN")) return;
+                        var sc = billingService.situacaoConta(st);
+                        if (!sc.aviso()) return;
+                        var f = sc.fatura();
+                        avisoBillingTexto = "A fatura CoreoFlow de "
+                                        + pt.studioflow.service.AvisoPagamentoEstudioService.descricaoPeriodo(f)
+                                        + String.format(" (%.2f €)", f.getValor()) + " está em atraso há " + sc.diasAtraso()
+                                        + " dias." + (sc.suspendeEm() != null ? " O acesso da equipa será suspenso a "
+                                                        + pt.studioflow.util.DataUtil.formatar(sc.suspendeEm()) + "." : "")
+                                        + " Clique aqui para pagar e enviar o comprovativo.";
+                } catch (Exception ignore) {
+                        // nunca bloquear a app por causa do aviso
+                }
+        }
+
+        /** Suspensão por falta de pagamento: a equipa só pode abrir a subscrição. */
+        @Override
+        public void beforeEnter(com.vaadin.flow.router.BeforeEnterEvent event) {
+                Studio st = TenantContext.getCurrentStudio();
+                if (st == null || pt.studioflow.service.ImpersonacaoService.ativo()) return;
+                Class<?> alvo = event.getNavigationTarget();
+                if (alvo == ContaSuspensaView.class || alvo == SubscricaoEstudioView.class) return;
+                if (!temPapel("ROLE_ADMIN", "ROLE_PROF", "ROLE_DELEG")) return;
+                try {
+                        if (billingService.situacaoConta(st).suspensa()) {
+                                event.rerouteTo(ContaSuspensaView.class);
+                        }
+                } catch (Exception ignore) {
+                        // em caso de erro, não bloquear
+                }
+        }
+
+        /** Mostra uma vez, ao admin do estúdio, a última novidade que lhe foi enviada por email. */
+        private void mostrarNovidadeNaApp() {
+                try {
+                        Studio st = TenantContext.getCurrentStudio();
+                        if (st == null || !temPapel("ROLE_ADMIN") || pt.studioflow.service.ImpersonacaoService.ativo()) return;
+                        User u = authService.getCurrentUser().orElse(null);
+                        if (u == null) return;
+                        java.time.LocalDateTime limite = java.time.LocalDateTime.now().minusDays(45);
+                        long vista = u.getUltimaNovidadeVista() != null ? u.getUltimaNovidadeVista() : 0L;
+                        pt.studioflow.model.Novidade n = novidadeRepository.findAllByOrderByCriadaEmDesc().stream()
+                                        .filter(x -> x.getEnviadaEm() != null && x.getEnviadaEm().isAfter(limite))
+                                        .filter(x -> x.enviadaAo(st.getId()) && x.getId() > vista)
+                                        .max(java.util.Comparator.comparing(pt.studioflow.model.Novidade::getEnviadaEm))
+                                        .orElse(null);
+                        if (n == null) return;
+                        Dialog d = new Dialog();
+                        d.setHeaderTitle((n.getTipo() == pt.studioflow.model.Novidade.Tipo.NOVIDADE ? "✨ " : "")
+                                        + n.getTitulo());
+                        d.setWidth("560px");
+                        d.add(new com.vaadin.flow.component.Html("<div class=\"cf-novidade-app\">"
+                                        + pt.studioflow.service.NovidadeService.corpoHtml(n) + "</div>"));
+                        Button ok = new Button("Fechar", e -> {
+                                u.setUltimaNovidadeVista(n.getId());
+                                userRepository.save(u);
+                                d.close();
+                        });
+                        ok.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+                        d.getFooter().add(ok);
+                        d.setCloseOnOutsideClick(false);
+                        d.open();
+                } catch (Exception e) {
+                        // a novidade é um extra; não pode partir a entrada na app
+                        System.err.println("Novidade na app: " + e);
+                }
         }
 
         private void createDrawer() {
@@ -413,12 +524,14 @@ public class MainLayout extends AppLayout {
                         tabs.add(criarTab("Dashboard", VaadinIcon.CHART_GRID, "#4A90E2", SuperAdminDashboardView.class, null));
                         tabs.add(criarTab("Saúde", VaadinIcon.HEALTH_CARD, "#E74C3C", PainelSaudeView.class, null));
                         tabs.add(criarTab("Estúdios", VaadinIcon.GLOBE, "#7B61FF", StudioAdminView.class, null));
+                        tabs.add(criarTab("Clientes", VaadinIcon.HEART, "#E91E63", ClientesView.class, null));
                         tabs.add(criarTab("Utilizadores", VaadinIcon.SHIELD, "#27AE60", UserView.class, null));
                         long pedidosPorResolver = suporteService.porResolver();
                         tabs.add(criarTab("Suporte", VaadinIcon.HEADSET, "#16A085", SuporteView.class,
                                         pedidosPorResolver > 0 ? String.valueOf(pedidosPorResolver) : null));
                         tabs.add(criarTab("Acessos", VaadinIcon.EYE, "#8E44AD", AcessosView.class, null));
                         tabs.add(criarTab("Logs & Erros", VaadinIcon.FILE_TEXT_O, "#E74C3C", LogsView.class, null));
+                        tabs.add(criarTab("Falhas de email", VaadinIcon.ENVELOPE_O, "#C0392B", FalhasEmailView.class, null));
                         tabs.add(criarTab("Base de Dados", VaadinIcon.DATABASE, "#2C3E50", ExploradorBdView.class, null));
                         tabs.add(criarTab("Configurações", VaadinIcon.COG, "#607D8B", ConfiguracoesPlataformaView.class, null));
                         tabs.add(criarTab("Novidades", VaadinIcon.MEGAPHONE, "#7B61FF", NovidadesView.class, null));

@@ -52,8 +52,11 @@ public class LeadsView extends VerticalLayout {
     private final ComboBox<EstadoLead> filtroEstado = new ComboBox<>("Filtrar por estado");
     private Grid<Lead> grid;
 
-    public LeadsView(LeadRepository leadRepository) {
+    private final pt.studioflow.repository.StudioRepository studioRepository;
+
+    public LeadsView(LeadRepository leadRepository, pt.studioflow.repository.StudioRepository studioRepository) {
         this.leadRepository = leadRepository;
+        this.studioRepository = studioRepository;
 
         setSizeFull();
         setPadding(false);
@@ -75,7 +78,8 @@ public class LeadsView extends VerticalLayout {
         filtroEstado.addValueChangeListener(e -> atualizar());
 
         add(titulo, cardsRow,
-                ViewUtils.toolbar(filtroEstado, ViewUtils.botaoNovo("Novo Lead", e -> abrirDialogLead(null))),
+                ViewUtils.toolbar(filtroEstado, new HorizontalLayout(botaoFunil(),
+                        ViewUtils.botaoNovo("Novo Lead", e -> abrirDialogLead(null)))),
                 criarGrid());
         atualizar();
     }
@@ -306,5 +310,163 @@ public class LeadsView extends VerticalLayout {
         atualizarCards(leads);
         EstadoLead filtro = filtroEstado.getValue();
         grid.setItems(filtro == null ? leads : leads.stream().filter(l -> l.getEstado() == filtro).toList());
+    }
+
+    // ------------------------------------------------------------ funil e cenários
+
+    /** Probabilidade de fecho por fase, para o MRR ponderado do pipeline. */
+    private static double probabilidade(EstadoLead e) {
+        return switch (e) {
+            case NOVO -> 0.10;
+            case DEMO_MARCADA -> 0.25;
+            case DEMO_REALIZADA -> 0.40;
+            case PROPOSTA_ENVIADA -> 0.60;
+            case NEGOCIACAO -> 0.80;
+            case GANHO -> 1.0;
+            case PERDIDO -> 0.0;
+        };
+    }
+
+    private static boolean aberta(Lead l) {
+        return l.getEstado() != EstadoLead.GANHO && l.getEstado() != EstadoLead.PERDIDO;
+    }
+
+    private Button botaoFunil() {
+        Button b = new Button("Funil e cenários", VaadinIcon.FUNNEL.create(), e -> abrirFunil());
+        b.addThemeVariants(com.vaadin.flow.component.button.ButtonVariant.LUMO_TERTIARY);
+        return b;
+    }
+
+    /** MRR atual da plataforma: estúdios ativos com plano (anuais a dividir por 12). */
+    private double mrrAtual() {
+        return studioRepository.findAll().stream().filter(s -> s.isAtivo() && s.getPlano() != null)
+                .mapToDouble(s -> {
+                    double v = pt.studioflow.service.AvisoPagamentoEstudioService.valorPeriodo(s);
+                    return s.isBillingAnual() ? v / 12 : v;
+                }).sum();
+    }
+
+    private void abrirFunil() {
+        List<Lead> leads = leadRepository.findAllByOrderByCreatedAtDesc();
+        com.vaadin.flow.component.dialog.Dialog d = new com.vaadin.flow.component.dialog.Dialog();
+        d.setHeaderTitle("Funil e cenários");
+        d.setWidth("760px");
+        VerticalLayout corpo = new VerticalLayout();
+        corpo.setPadding(false);
+
+        // Funil por fase
+        Span tFunil = new Span("Funil (leads em cada fase)");
+        tFunil.getStyle().set("font-weight", "700");
+        corpo.add(tFunil);
+        long maxFase = java.util.Arrays.stream(EstadoLead.values())
+                .mapToLong(e -> leads.stream().filter(l -> l.getEstado() == e).count()).max().orElse(1);
+        for (EstadoLead e : EstadoLead.values()) {
+            long n = leads.stream().filter(l -> l.getEstado() == e).count();
+            com.vaadin.flow.component.html.Div barra = new com.vaadin.flow.component.html.Div();
+            barra.getStyle().set("height", "10px").set("border-radius", "5px").set("background", e.getCor())
+                    .set("width", (maxFase == 0 ? 0 : Math.max(2, n * 100 / maxFase)) + "%");
+            com.vaadin.flow.component.html.Div trilho = new com.vaadin.flow.component.html.Div(barra);
+            trilho.getStyle().set("flex", "1").set("background", "color-mix(in srgb, " + e.getCor() + " 14%, transparent)")
+                    .set("border-radius", "5px");
+            Span nome = new Span(e.getLabel());
+            nome.setWidth("150px");
+            nome.getStyle().set("font-size", "13px");
+            Span num = new Span(String.valueOf(n));
+            num.setWidth("32px");
+            num.getStyle().set("text-align", "right").set("font-weight", "700");
+            HorizontalLayout linha = new HorizontalLayout(nome, trilho, num);
+            linha.setWidthFull();
+            linha.setAlignItems(FlexComponent.Alignment.CENTER);
+            corpo.add(linha);
+        }
+
+        // Conversão e tempo até fechar
+        long ganhos = leads.stream().filter(l -> l.getEstado() == EstadoLead.GANHO).count();
+        long perdidos = leads.stream().filter(l -> l.getEstado() == EstadoLead.PERDIDO).count();
+        String conv = ganhos + perdidos == 0 ? "—" : Math.round(ganhos * 100.0 / (ganhos + perdidos)) + "%";
+        java.util.OptionalDouble diasFecho = leads.stream()
+                .filter(l -> l.getEstado() == EstadoLead.GANHO && l.getCreatedAt() != null && l.getUpdatedAt() != null)
+                .mapToLong(l -> java.time.temporal.ChronoUnit.DAYS.between(l.getCreatedAt(), l.getUpdatedAt()))
+                .average();
+        HorizontalLayout kpis = new HorizontalLayout(
+                kpiFunil("Taxa de conversão", conv, "ganhos ÷ (ganhos + perdidos)"),
+                kpiFunil("Tempo até fechar", diasFecho.isPresent() ? Math.round(diasFecho.getAsDouble()) + " dias" : "—",
+                        "média, da criação ao ganho"),
+                kpiFunil("Em aberto", String.valueOf(leads.stream().filter(LeadsView::aberta).count()), "leads ativas"));
+        kpis.setWidthFull();
+        kpis.getStyle().set("flex-wrap", "wrap");
+        corpo.add(kpis);
+
+        // Por origem
+        java.util.Map<String, long[]> origens = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (Lead l : leads) {
+            String o = l.getOrigem() == null || l.getOrigem().isBlank() ? "Sem origem" : l.getOrigem().trim();
+            long[] c = origens.computeIfAbsent(o, k -> new long[2]);
+            c[0]++;
+            if (l.getEstado() == EstadoLead.GANHO) c[1]++;
+        }
+        Span tOrig = new Span("De onde vêm");
+        tOrig.getStyle().set("font-weight", "700").set("margin-top", "8px");
+        corpo.add(tOrig);
+        for (var en : origens.entrySet()) {
+            Span sp = new Span(en.getKey() + ": " + en.getValue()[0] + (en.getValue()[0] == 1 ? " lead" : " leads")
+                    + (en.getValue()[1] > 0 ? " · " + en.getValue()[1] + " ganhas" : ""));
+            sp.getStyle().set("font-size", "13px");
+            corpo.add(sp);
+        }
+
+        // Cenários de MRR
+        double mrr = mrrAtual();
+        List<Lead> abertas = leads.stream().filter(LeadsView::aberta).toList();
+        double pipeline = abertas.stream().mapToDouble(l -> l.getValorMensalEstimado() != null ? l.getValorMensalEstimado() : 0).sum();
+        double ponderado = abertas.stream().mapToDouble(l -> (l.getValorMensalEstimado() != null ? l.getValorMensalEstimado() : 0)
+                * probabilidade(l.getEstado())).sum();
+        Span tCen = new Span("Cenários de receita mensal (MRR)");
+        tCen.getStyle().set("font-weight", "700").set("margin-top", "8px");
+        corpo.add(tCen);
+        HorizontalLayout cen = new HorizontalLayout(
+                kpiFunil("MRR atual", String.format("%.2f €", mrr), String.format("≈ %.0f € por ano", mrr * 12)),
+                kpiFunil("Realista", String.format("%.2f €", mrr + ponderado), "pipeline ponderado pela fase"),
+                kpiFunil("Se todas entrarem", String.format("%.2f €", mrr + pipeline), "todas as leads em aberto"));
+        cen.setWidthFull();
+        cen.getStyle().set("flex-wrap", "wrap");
+        corpo.add(cen);
+
+        // Simulador
+        com.vaadin.flow.component.combobox.MultiSelectComboBox<Lead> simular =
+                new com.vaadin.flow.component.combobox.MultiSelectComboBox<>("Simular: e se estas leads entrarem?");
+        simular.setItems(abertas);
+        simular.setItemLabelGenerator(l -> l.getNome() + String.format(" (%.0f €/mês)",
+                l.getValorMensalEstimado() != null ? l.getValorMensalEstimado() : 0));
+        simular.setWidthFull();
+        Span resultado = new Span();
+        resultado.getStyle().set("font-weight", "700");
+        simular.addValueChangeListener(e -> {
+            double extra = e.getValue().stream().mapToDouble(l -> l.getValorMensalEstimado() != null ? l.getValorMensalEstimado() : 0).sum();
+            resultado.setText(e.getValue().isEmpty() ? "" : String.format("MRR passa de %.2f € para %.2f € (+%.0f%%) · %.0f € por ano",
+                    mrr, mrr + extra, mrr > 0 ? extra * 100 / mrr : 100, (mrr + extra) * 12));
+        });
+        Span nota = new Span("Usa o \"valor mensal estimado\" de cada lead. Probabilidades por fase: novo 10%, demo marcada 25%, "
+                + "demo realizada 40%, proposta 60%, negociação 80%.");
+        nota.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+        corpo.add(simular, resultado, nota);
+
+        d.add(corpo);
+        d.getFooter().add(new Button("Fechar", e -> d.close()));
+        d.open();
+    }
+
+    private Component kpiFunil(String titulo, String valor, String sub) {
+        Span t = new Span(titulo);
+        t.getStyle().set("font-size", "12px").set("color", "var(--cf-text-secondary)").set("text-transform", "uppercase");
+        Span v = new Span(valor);
+        v.getStyle().set("font-size", "22px").set("font-weight", "700");
+        Span s2 = new Span(sub);
+        s2.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+        VerticalLayout c = new VerticalLayout(t, v, s2);
+        c.setSpacing(false);
+        c.addClassName("cf-card");
+        c.getStyle().set("flex", "1").set("min-width", "170px").set("padding", "12px");
+        return c;
     }
 }

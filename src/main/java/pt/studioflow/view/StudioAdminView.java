@@ -65,11 +65,14 @@ public class StudioAdminView extends VerticalLayout {
     private final TocOnlineApiService tocOnlineApiService;
     private final StudioRemocaoService studioRemocaoService;
     private final pt.studioflow.service.VendusApiService vendusApiService;
+    private final pt.studioflow.service.ImpersonacaoService impersonacaoService;
     private final Grid<Studio> grid = new Grid<>(Studio.class, false);
 
     public StudioAdminView(StudioService studioService, LogoUploadService logoUploadService,
             TocOnlineApiService tocOnlineApiService, StudioRemocaoService studioRemocaoService,
-            pt.studioflow.service.VendusApiService vendusApiService) {
+            pt.studioflow.service.VendusApiService vendusApiService,
+            pt.studioflow.service.ImpersonacaoService impersonacaoService) {
+        this.impersonacaoService = impersonacaoService;
         this.studioService = studioService;
         this.logoUploadService = logoUploadService;
         this.tocOnlineApiService = tocOnlineApiService;
@@ -110,8 +113,11 @@ public class StudioAdminView extends VerticalLayout {
 
             Button eliminar = ViewUtils.botaoEliminar(e -> confirmarRemocao(studio));
 
-            return new HorizontalLayout(edit, toggle, eliminar);
-        }).setHeader("Ações").setWidth("160px").setFlexGrow(0);
+            Button verComo = ViewUtils.botaoAcao(VaadinIcon.EYE, "btn-neutral", "Ver como o estúdio (admin)", e -> verComo(studio));
+            verComo.setEnabled(studio.isAtivo());
+
+            return new HorizontalLayout(edit, verComo, toggle, eliminar);
+        }).setHeader("Ações").setWidth("200px").setFlexGrow(0);
 
         grid.addColumn(Studio::getId).setHeader("ID").setWidth("60px").setFlexGrow(0);
 
@@ -152,6 +158,34 @@ public class StudioAdminView extends VerticalLayout {
         }).setHeader("Emails").setWidth("110px").setFlexGrow(0);
 
         grid.setSizeFull();
+    }
+
+    /** Entra na app como o admin do estúdio, para dar suporte a ver exatamente o que ele vê. */
+    private void verComo(Studio studio) {
+        var admin = impersonacaoService.adminDoEstudio(studio);
+        if (admin.isEmpty()) {
+            Notification.show(studio.getNome() + " não tem nenhum utilizador admin.", 4000, Notification.Position.MIDDLE)
+                    .addThemeVariants(NotificationVariant.LUMO_ERROR);
+            return;
+        }
+        com.vaadin.flow.component.confirmdialog.ConfirmDialog c = new com.vaadin.flow.component.confirmdialog.ConfirmDialog();
+        c.setHeader("Ver como " + studio.getNome() + "?");
+        c.setText("Vai navegar como " + admin.get().getUsername() + " (admin do estúdio), com os mesmos dados e "
+                + "permissões. Tudo o que alterar fica registado na auditoria em seu nome. Para voltar, use o botão "
+                + "\"Voltar ao superadmin\" no topo.");
+        c.setCancelable(true);
+        c.setCancelText("Cancelar");
+        c.setConfirmText("Ver como o estúdio");
+        c.addConfirmListener(ev -> {
+            try {
+                impersonacaoService.entrar(studio);
+                getUI().ifPresent(ui -> ui.getPage().setLocation("/dashboard"));
+            } catch (Exception ex) {
+                Notification.show(ex.getMessage(), 5000, Notification.Position.MIDDLE)
+                        .addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
+        });
+        c.open();
     }
 
     private void carregarDados() {

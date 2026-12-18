@@ -36,6 +36,13 @@ public class User {
     @JoinColumn(name = "studio_id")
     private Studio studio;
 
+    /** Última novidade já mostrada na app a este utilizador. */
+    @jakarta.persistence.Column(name = "ultima_novidade_vista")
+    private Long ultimaNovidadeVista;
+
+    public Long getUltimaNovidadeVista() { return ultimaNovidadeVista; }
+    public void setUltimaNovidadeVista(Long v) { this.ultimaNovidadeVista = v; }
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getUsername() { return username; }
