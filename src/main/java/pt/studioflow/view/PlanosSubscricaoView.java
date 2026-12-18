@@ -48,11 +48,16 @@ public class PlanosSubscricaoView extends VerticalLayout {
 
     private final PlanoSubscricaoRepository planoRepo;
     private final StudioRepository studioRepo;
+    private final pt.studioflow.repository.FaturaStudioRepository faturaRepo;
+    private final com.vaadin.flow.component.checkbox.Checkbox mostrarArquivados =
+            new com.vaadin.flow.component.checkbox.Checkbox("Mostrar arquivados");
     private Grid<PlanoSubscricao> grid;
 
-    public PlanosSubscricaoView(PlanoSubscricaoRepository planoRepo, StudioRepository studioRepo) {
+    public PlanosSubscricaoView(PlanoSubscricaoRepository planoRepo, StudioRepository studioRepo,
+                                pt.studioflow.repository.FaturaStudioRepository faturaRepo) {
         this.planoRepo = planoRepo;
         this.studioRepo = studioRepo;
+        this.faturaRepo = faturaRepo;
         setSizeFull();
         setPadding(false);
         addClassName("cf-page");
@@ -62,7 +67,8 @@ public class PlanosSubscricaoView extends VerticalLayout {
         H2 titulo = new H2("Planos de Subscrição");
         titulo.getStyle().set("margin", "0 0 8px 0");
 
-        add(titulo, ViewUtils.toolbar(ViewUtils.botaoNovo("Novo Plano", e -> abrirDialogPlano(null))),
+        mostrarArquivados.addValueChangeListener(e -> atualizar());
+        add(titulo, ViewUtils.toolbar(mostrarArquivados, ViewUtils.botaoNovo("Novo Plano", e -> abrirDialogPlano(null))),
             criarGrid());
         atualizar();
     }
@@ -73,10 +79,25 @@ public class PlanosSubscricaoView extends VerticalLayout {
         grid.addThemeVariants(GridVariant.LUMO_ROW_STRIPES);
 
         grid.addComponentColumn(p -> {
-            Button editar = ViewUtils.botaoEditar(e -> abrirDialogPlano(p));
-            Button atribuir = new Button("Estúdios", VaadinIcon.BUILDING.create(), e -> abrirAtribuirStudio(p));
-            atribuir.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
-            return new HorizontalLayout(editar, atribuir);
+            HorizontalLayout h = new HorizontalLayout();
+            h.setAlignItems(FlexComponent.Alignment.CENTER);
+            h.add(ViewUtils.botaoEditar(e -> abrirDialogPlano(p)));
+            if (p.isAtivo()) {
+                Button atribuir = new Button("Estúdios", VaadinIcon.BUILDING.create(), e -> abrirAtribuirStudio(p));
+                atribuir.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
+                h.add(atribuir);
+                h.add(ViewUtils.botaoEliminar(e -> abrirEliminar(p)));
+            } else {
+                Button reativar = new Button("Reativar", VaadinIcon.REFRESH.create(), e -> {
+                    p.setAtivo(true);
+                    planoRepo.save(p);
+                    atualizar();
+                    Notification.show("Plano " + p.getNome() + " reativado").addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+                });
+                reativar.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
+                h.add(reativar);
+            }
+            return h;
         }).setHeader("Ações").setAutoWidth(true);
 
         grid.addComponentColumn(p -> {
@@ -84,6 +105,12 @@ public class PlanosSubscricaoView extends VerticalLayout {
             b.getStyle().set("background", p.getCor() != null ? p.getCor() : "#4A90E2")
                     .set("color", "white").set("padding", "3px 10px")
                     .set("border-radius", "12px").set("font-weight", "700");
+            if (!p.isAtivo()) {
+                b.getStyle().set("opacity", "0.5");
+                Span arq = new Span("Arquivado");
+                arq.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)").set("margin-left", "8px");
+                return new HorizontalLayout(b, arq);
+            }
             return b;
         }).setHeader("Plano").setAutoWidth(true);
 
@@ -276,7 +303,76 @@ public class PlanosSubscricaoView extends VerticalLayout {
         dialog.open();
     }
 
+    private List<Studio> estudiosDoPlano(PlanoSubscricao p) {
+        return studioRepo.findAll().stream()
+                .filter(st -> st.getPlano() != null && st.getPlano().getId().equals(p.getId()))
+                .sorted(Comparator.comparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER)).toList();
+    }
+
+    /**
+     * Eliminar um plano: os estúdios que o têm passam para outro plano (ou ficam sem plano);
+     * se houver faturas com este plano, fica arquivado (não aparece para atribuir, mas o
+     * histórico mantém o nome); se não houver, é apagado.
+     */
+    private void abrirEliminar(PlanoSubscricao plano) {
+        List<Studio> estudios = estudiosDoPlano(plano);
+        long faturas = faturaRepo.countByPlano(plano);
+
+        Dialog d = new Dialog();
+        d.setHeaderTitle("Eliminar plano " + plano.getNome());
+        d.setWidth("520px");
+        VerticalLayout v = new VerticalLayout();
+        v.setPadding(false);
+
+        ComboBox<PlanoSubscricao> destino = new ComboBox<>("Passar estes estúdios para");
+        if (!estudios.isEmpty()) {
+            v.add(new Span(estudios.size() + (estudios.size() == 1 ? " estúdio usa" : " estúdios usam") + " este plano: "
+                    + estudios.stream().map(Studio::getNome).collect(Collectors.joining(", ")) + "."));
+            List<PlanoSubscricao> outros = planoRepo.findAll().stream()
+                    .filter(p -> p.isAtivo() && !p.getId().equals(plano.getId())).toList();
+            destino.setItems(outros);
+            destino.setItemLabelGenerator(p -> p.getNome() + String.format(" (%.2f €/mês)", p.getPrecoMensal()));
+            destino.setPlaceholder("Sem plano (deixam de ser faturados)");
+            destino.setClearButtonVisible(true);
+            destino.setWidthFull();
+            v.add(destino);
+        }
+        Span efeito = new Span(faturas > 0
+                ? "Tem " + faturas + (faturas == 1 ? " fatura" : " faturas") + " no histórico, por isso o plano fica "
+                  + "arquivado em vez de apagado: deixa de aparecer para atribuir, as faturas mantêm o nome e pode reativá-lo."
+                : "O plano é apagado definitivamente.");
+        efeito.getStyle().set("font-size", "13px").set("color", "var(--cf-text-secondary)");
+        v.add(efeito);
+        d.add(v);
+
+        Button confirmar = new Button(faturas > 0 ? "Arquivar" : "Eliminar", e -> {
+            for (Studio st : estudios) {
+                st.setPlano(destino.getValue());
+                studioRepo.save(st);
+            }
+            if (faturas > 0) {
+                plano.setAtivo(false);
+                planoRepo.save(plano);
+            } else {
+                planoRepo.delete(plano);
+            }
+            d.close();
+            atualizar();
+            Notification.show("Plano " + plano.getNome() + (faturas > 0 ? " arquivado" : " eliminado")
+                    + (estudios.isEmpty() ? "" : "; " + estudios.size() + (estudios.size() == 1 ? " estúdio passou" : " estúdios passaram")
+                    + " para " + (destino.getValue() != null ? destino.getValue().getNome() : "sem plano")))
+                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+        });
+        confirmar.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_ERROR);
+        d.getFooter().add(new Button("Cancelar", e -> d.close()), confirmar);
+        d.open();
+    }
+
     private void atualizar() {
-        grid.setItems(planoRepo.findAll());
+        grid.setItems(planoRepo.findAll().stream()
+                .filter(p -> mostrarArquivados.getValue() || p.isAtivo())
+                .sorted(Comparator.comparing(PlanoSubscricao::isAtivo).reversed()
+                        .thenComparing(PlanoSubscricao::getPrecoMensal))
+                .toList());
     }
 }

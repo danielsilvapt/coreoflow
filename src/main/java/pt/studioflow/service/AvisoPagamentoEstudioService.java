@@ -466,6 +466,52 @@ public class AvisoPagamentoEstudioService {
      * estúdio e regista a data de envio. Lança exceção se o estúdio não tiver email
      * ou o envio falhar.
      */
+    /** Dia 15 de cada mês, 9h de Lisboa: lembrete às faturas em atraso que ainda não o receberam. */
+    @Scheduled(cron = "0 0 9 15 * *", zone = "Europe/Lisbon")
+    public void tarefaLembretes() {
+        Resultado r = enviarLembretesAtraso();
+        System.out.println("Lembretes de pagamento em atraso: " + r.avisosEnviados() + " enviados, "
+                + r.falhas() + " falhas.");
+    }
+
+    /**
+     * Faturas que devem receber o lembrete: por pagar, prazo já passado, aviso enviado,
+     * sem comprovativo do estúdio por confirmar e sem lembrete enviado.
+     */
+    public List<FaturaStudio> faturasParaLembrete(LocalDate hoje) {
+        return faturaRepo.findAllByOrderByAnoDescMesDesc().stream()
+                .filter(f -> f.getEstado() != FaturaStudio.Estado.PAGA)
+                .filter(f -> !f.aguardaConfirmacao())
+                .filter(f -> f.getAvisoEnviadoEm() != null && f.getLembreteEnviadoEm() == null)
+                .filter(f -> f.getDataVencimento() != null && f.getDataVencimento().isBefore(hoje))
+                .toList();
+    }
+
+    public Resultado enviarLembretesAtraso() {
+        int enviados = 0, falhas = 0;
+        for (FaturaStudio f : faturasParaLembrete(LocalDate.now(LISBOA))) {
+            try {
+                enviarLembrete(f);
+                enviados++;
+            } catch (Exception e) {
+                falhas++;
+                System.err.println("Lembrete de pagamento " + f.getStudio().getNome() + ": " + e.getMessage());
+            }
+        }
+        return new Resultado(0, enviados, falhas);
+    }
+
+    /** Envia o lembrete de pagamento em atraso de uma fatura e regista a data. */
+    public FaturaStudio enviarLembrete(FaturaStudio fatura) throws Exception {
+        String email = fatura.getStudio().getEmailContacto();
+        if (email == null || email.isBlank()) {
+            throw new IllegalStateException("O estúdio " + fatura.getStudio().getNome() + " não tem email de contacto.");
+        }
+        enviar(fatura, email.trim(), true, null, true);
+        fatura.setLembreteEnviadoEm(LocalDateTime.now(LISBOA));
+        return faturaRepo.save(fatura);
+    }
+
     public FaturaStudio enviarAviso(FaturaStudio fatura) throws Exception {
         String email = fatura.getStudio().getEmailContacto();
         if (email == null || email.isBlank()) {
@@ -498,6 +544,10 @@ public class AvisoPagamentoEstudioService {
     }
 
     private void enviar(FaturaStudio f, String para, boolean real, Anexo anexoTeste) throws Exception {
+        enviar(f, para, real, anexoTeste, false);
+    }
+
+    private void enviar(FaturaStudio f, String para, boolean real, Anexo anexoTeste, boolean lembrete) throws Exception {
         MimeMessage msg = mailSender.createMimeMessage();
         MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
         h.setFrom(mailFrom, "CoreoFlow");
@@ -505,13 +555,14 @@ public class AvisoPagamentoEstudioService {
         if (real && bcc != null && !bcc.isBlank() && !bcc.equalsIgnoreCase(para)) h.setBcc(bcc);
         String comprovativo = emailComprovativo();
         if (!comprovativo.isBlank()) h.setReplyTo(comprovativo);
-        h.setSubject((real ? "" : "[EXEMPLO] ") + "CoreoFlow — Aviso de pagamento "
-                + (f.isAnual() ? "da anuidade " : "de ") + descricaoPeriodo(f));
+        h.setSubject((real ? "" : "[EXEMPLO] ") + (lembrete
+                ? "CoreoFlow — Lembrete: pagamento " + (f.isAnual() ? "da anuidade " : "de ") + descricaoPeriodo(f) + " em atraso"
+                : "CoreoFlow — Aviso de pagamento " + (f.isAnual() ? "da anuidade " : "de ") + descricaoPeriodo(f)));
         Anexo anexo = anexoTeste;
         if (anexo == null) {
             anexo = obterRecibo(f).map(r -> new Anexo(r.getNomeFicheiro(), r.getTipo(), r.getDados())).orElse(null);
         }
-        h.setText(textoSimples(f, anexo != null), html(f, anexo != null));
+        h.setText(textoSimples(f, anexo != null, lembrete), html(f, anexo != null, lembrete));
         if (anexo != null) {
             h.addAttachment(anexo.nome(), new ByteArrayResource(anexo.dados()),
                     anexo.tipo() != null ? anexo.tipo() : "application/octet-stream");
@@ -546,14 +597,24 @@ public class AvisoPagamentoEstudioService {
                 + String.format("%02d/%d", f.getMes(), f.getAno());
     }
 
-    private String textoSimples(FaturaStudio f, boolean comRecibo) {
+    private String introducao(FaturaStudio f, boolean lembrete, boolean html) {
+        String periodo = html ? "<b>" + descricaoPeriodo(f) + "</b>" : descricaoPeriodo(f);
+        String oque = f.isAnual() ? "da anuidade" : "da mensalidade";
+        if (lembrete) {
+            return "Ainda não recebemos o pagamento " + oque + " da subscrição CoreoFlow referente a " + periodo
+                    + ", cujo prazo terminou a " + prazo(f) + ". Pedimos que o regularize assim que possível.";
+        }
+        return (f.isAnual() ? "A anuidade" : "A mensalidade") + " da subscrição CoreoFlow referente a "
+                + periodo + " já está disponível para pagamento.";
+    }
+
+    private String textoSimples(FaturaStudio f, boolean comRecibo, boolean lembrete) {
         return "Olá " + f.getStudio().getNome() + ",\n\n"
-                + (f.isAnual() ? "A anuidade" : "A mensalidade") + " da subscrição CoreoFlow referente a "
-                + descricaoPeriodo(f) + " já está disponível para pagamento.\n\n"
+                + introducao(f, lembrete, false) + "\n\n"
                 + "Plano: " + (f.getPlano() != null ? f.getPlano().getNome() : "—")
                 + (f.isAnual() ? " (anual)" : "") + "\n"
                 + "Valor: " + euros(f.getValor()) + "\n"
-                + "Prazo de pagamento: até " + prazo(f) + "\n\n"
+                + (lembrete ? "Prazo de pagamento: " + prazo(f) + " (ultrapassado)\n\n" : "Prazo de pagamento: até " + prazo(f) + "\n\n")
                 + "Pagamento por transferência bancária\n"
                 + "IBAN: " + iban + "\n"
                 + "Titular: " + titular + "\n"
@@ -561,23 +622,22 @@ public class AvisoPagamentoEstudioService {
                 + (comRecibo ? "Segue em anexo o recibo.\n\n" : "")
                 + (emailComprovativo().isBlank() ? "" : "Depois de efetuar a transferência, envie por favor o comprovativo "
                         + "de pagamento para " + emailComprovativo() + " (basta responder a este email).\n\n")
-                + "Se já efetuou o pagamento, por favor ignore este aviso.\n\n"
+                + (lembrete ? "Se já efetuou o pagamento, envie-nos por favor o comprovativo e ignore este lembrete.\n\n"
+                        : "Se já efetuou o pagamento, por favor ignore este aviso.\n\n")
                 + "Obrigado,\nEquipa CoreoFlow\n";
     }
 
-    private String html(FaturaStudio f, boolean comRecibo) {
+    private String html(FaturaStudio f, boolean comRecibo, boolean lembrete) {
         String plano = (f.getPlano() != null ? esc(capitalizar(f.getPlano().getNome())) : "—")
                 + (f.isAnual() ? " (anual)" : "");
         String linha = "padding:8px 0;border-top:1px solid #f0f0f0;";
         return "<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#1f2937\">"
                 + "<div style=\"background:#2B3A6B;color:#fff;padding:20px 24px;border-radius:12px 12px 0 0\">"
                 + "<div style=\"font-size:20px;font-weight:700\">CoreoFlow</div>"
-                + "<div style=\"font-size:13px;opacity:.85\">Aviso de pagamento</div></div>"
+                + "<div style=\"font-size:13px;opacity:.85\">" + (lembrete ? "Lembrete de pagamento" : "Aviso de pagamento") + "</div></div>"
                 + "<div style=\"border:1px solid #e5e7eb;border-top:none;padding:24px;border-radius:0 0 12px 12px\">"
                 + "<p>Olá <b>" + esc(f.getStudio().getNome()) + "</b>,</p>"
-                + "<p>" + (f.isAnual() ? "A anuidade" : "A mensalidade")
-                + " da subscrição CoreoFlow referente a <b>" + descricaoPeriodo(f)
-                + "</b> já está disponível para pagamento.</p>"
+                + "<p>" + introducao(f, lembrete, true) + "</p>"
                 + "<table style=\"width:100%;border-collapse:collapse;margin:16px 0;font-size:14px\">"
                 + "<tr><td style=\"padding:8px 0;color:#6b7280\">Plano</td>"
                 + "<td style=\"padding:8px 0;text-align:right\"><b>" + plano + "</b></td></tr>"
@@ -585,7 +645,7 @@ public class AvisoPagamentoEstudioService {
                 + "<td style=\"" + linha + "text-align:right;font-size:18px;color:#2B3A6B\"><b>"
                 + euros(f.getValor()) + "</b></td></tr>"
                 + "<tr><td style=\"" + linha + "color:#6b7280\">Prazo de pagamento</td>"
-                + "<td style=\"" + linha + "text-align:right;color:#C62828\"><b>até " + prazo(f) + "</b></td></tr>"
+                + "<td style=\"" + linha + "text-align:right;color:#C62828\"><b>" + (lembrete ? prazo(f) + " (ultrapassado)" : "até " + prazo(f)) + "</b></td></tr>"
                 + "</table>"
                 + "<div style=\"background:#f5f7fb;border-radius:8px;padding:14px 16px;font-size:14px\">"
                 + "<div style=\"font-weight:700;margin-bottom:6px\">Pagamento por transferência bancária</div>"
@@ -597,7 +657,9 @@ public class AvisoPagamentoEstudioService {
                 + (emailComprovativo().isBlank() ? "" : "<p style=\"margin-top:20px\">Depois de efetuar a transferência, "
                         + "envie por favor o <b>comprovativo de pagamento</b> para <a href=\"mailto:" + esc(emailComprovativo())
                         + "\">" + esc(emailComprovativo()) + "</a> (basta responder a este email).</p>")
-                + "<p style=\"margin-top:20px\">Se já efetuou o pagamento, por favor ignore este aviso.</p>"
+                + "<p style=\"margin-top:20px\">" + (lembrete
+                        ? "Se já efetuou o pagamento, envie-nos por favor o comprovativo e ignore este lembrete."
+                        : "Se já efetuou o pagamento, por favor ignore este aviso.") + "</p>"
                 + "<p>Obrigado,<br>Equipa CoreoFlow</p></div></div>";
     }
 

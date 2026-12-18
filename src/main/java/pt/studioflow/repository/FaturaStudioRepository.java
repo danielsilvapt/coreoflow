@@ -11,5 +11,6 @@ public interface FaturaStudioRepository extends JpaRepository<FaturaStudio, Long
     List<FaturaStudio> findByStudioOrderByAnoDescMesDesc(Studio studio);
     List<FaturaStudio> findAllByOrderByAnoDescMesDesc();
     Optional<FaturaStudio> findByStudioAndAnoAndMes(Studio studio, int ano, int mes);
+    long countByPlano(pt.studioflow.model.PlanoSubscricao plano);
     List<FaturaStudio> findByEstadoOrderByDataVencimentoAsc(FaturaStudio.Estado estado);
 }
