@@ -63,6 +63,10 @@ public class BillingView extends VerticalLayout {
     private Grid<Studio> gridEstudios;
     private final Checkbox mostrarInativos = new Checkbox("Mostrar estúdios inativos");
     private TabSheet tabs;
+    /** Mês mostrado no separador Faturas; nulo = todos os meses. */
+    private YearMonth mesFaturas = YearMonth.now(ZoneId.of("Europe/Lisbon"));
+    private final Span rotuloMes = new Span();
+    private final Span totaisMes = new Span();
     private final HorizontalLayout resumo = new HorizontalLayout();
     private final ComboBox<Studio> filtroStudio = new ComboBox<>();
 
@@ -117,7 +121,22 @@ public class BillingView extends VerticalLayout {
                 .sorted(Comparator.comparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER)).toList());
         filtroStudio.setWidth("260px");
         filtroStudio.addValueChangeListener(e -> atualizar());
-        H3 historico = new H3("Histórico de Faturas");
+        Button anterior = new Button(VaadinIcon.ANGLE_LEFT.create(), e -> mudarMes(-1));
+        Button seguinte = new Button(VaadinIcon.ANGLE_RIGHT.create(), e -> mudarMes(1));
+        anterior.getElement().setAttribute("title", "Mês anterior");
+        seguinte.getElement().setAttribute("title", "Mês seguinte");
+        Button hoje = new Button("Este mês", e -> { mesFaturas = YearMonth.now(LISBOA); atualizar(); });
+        Button todos = new Button("Todos", e -> { mesFaturas = null; atualizar(); });
+        for (Button b : List.of(anterior, seguinte, hoje, todos)) b.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        rotuloMes.getStyle().set("font-size", "18px").set("font-weight", "700")
+                .set("min-width", "170px").set("text-align", "center");
+        totaisMes.getStyle().set("font-size", "13px").set("color", "var(--cf-text-secondary)");
+        HorizontalLayout navMes = new HorizontalLayout(anterior, rotuloMes, seguinte, hoje, todos);
+        navMes.setAlignItems(FlexComponent.Alignment.CENTER);
+        navMes.setSpacing(false);
+        VerticalLayout historico = new VerticalLayout(navMes, totaisMes);
+        historico.setPadding(false);
+        historico.setSpacing(false);
         HorizontalLayout cabecalhoGrid = new HorizontalLayout(historico, filtroStudio);
         cabecalhoGrid.setWidthFull();
         cabecalhoGrid.setAlignItems(FlexComponent.Alignment.BASELINE);
@@ -380,7 +399,9 @@ public class BillingView extends VerticalLayout {
             Button cfg = iconButton(VaadinIcon.COG, "Configurar billing", () -> abrirConfigEstudio(st));
             Button hist = iconButton(VaadinIcon.CALENDAR, "Histórico mês a mês", () -> abrirHistorico(st));
             Button fat = iconButton(VaadinIcon.INVOICE, "Ver faturas", () -> {
+                mesFaturas = null;
                 filtroStudio.setValue(st);
+                atualizar();
                 tabs.setSelectedIndex(1);
             });
             HorizontalLayout h = new HorizontalLayout(cfg, hist, fat);
@@ -801,6 +822,11 @@ public class BillingView extends VerticalLayout {
      * teste. Usa a fatura do mês do estúdio, se existir (com o recibo carregado), ou uma
      * simulada. Não grava nada nem envia ao estúdio.
      */
+    private void mudarMes(int delta) {
+        mesFaturas = (mesFaturas != null ? mesFaturas : YearMonth.now(LISBOA)).plusMonths(delta);
+        atualizar();
+    }
+
     private void abrirExemplo() {
         Dialog d = new Dialog();
         d.setHeaderTitle("Testar aviso de pagamento");
@@ -876,9 +902,29 @@ public class BillingView extends VerticalLayout {
 
     private void atualizar() {
         Studio filtro = filtroStudio.getValue();
-        grid.setItems(filtro != null
+        List<FaturaStudio> lista = filtro != null
                 ? faturaRepo.findByStudioOrderByAnoDescMesDesc(filtro)
-                : faturaRepo.findAllByOrderByAnoDescMesDesc());
+                : faturaRepo.findAllByOrderByAnoDescMesDesc();
+        if (mesFaturas != null) {
+            YearMonth m = mesFaturas;
+            lista = lista.stream().filter(f -> f.cobre(m))
+                    .sorted(Comparator.comparing((FaturaStudio f) -> f.getStudio().getNome(), String.CASE_INSENSITIVE_ORDER))
+                    .toList();
+            rotuloMes.setText(capitalizar(m.getMonth().getDisplayName(TextStyle.FULL, PT)) + " " + m.getYear());
+        } else {
+            rotuloMes.setText("Todos os meses");
+        }
+        // totais: só faturas que começam no mês (uma anuidade conta no mês em que é emitida)
+        List<FaturaStudio> doMes = mesFaturas == null ? lista
+                : lista.stream().filter(f -> f.getInicio().equals(mesFaturas)).toList();
+        double faturado = doMes.stream().mapToDouble(FaturaStudio::getValor).sum();
+        double pago = doMes.stream().filter(f -> f.getEstado() == FaturaStudio.Estado.PAGA)
+                .mapToDouble(FaturaStudio::getValor).sum();
+        long cobertasAnuais = lista.size() - doMes.size();
+        totaisMes.setText(String.format("%d %s · Faturado %.2f € · Pago %.2f € · Por pagar %.2f €",
+                doMes.size(), doMes.size() == 1 ? "fatura" : "faturas", faturado, pago, faturado - pago)
+                + (cobertasAnuais > 0 ? " · + " + cobertasAnuais + " coberto(s) por anuidade" : ""));
+        grid.setItems(lista);
 
         List<Studio> estudios = studioRepo.findAll().stream()
                 .filter(st -> mostrarInativos.getValue() || st.isAtivo())
