@@ -83,10 +83,10 @@ public class SuperAdminDashboardView extends VerticalLayout {
                                    LogEntryRepository logEntryRepository,
                                    pt.studioflow.service.ClientesService clientesService,
                                    pt.studioflow.repository.RegistoEmailRepository registoEmailRepository,
-                                   pt.studioflow.service.ResumoSemanalService resumoSemanalService) {
+                                   pt.studioflow.service.RelatorioPlataformaService relatorioService) {
         this.clientesService = clientesService;
         this.registoEmailRepository = registoEmailRepository;
-        this.resumoSemanalService = resumoSemanalService;
+        this.relatorioService = relatorioService;
         this.avisoPagamentoRef = avisoPagamento;
 
         setWidthFull();
@@ -138,7 +138,7 @@ public class SuperAdminDashboardView extends VerticalLayout {
 
     private final pt.studioflow.service.ClientesService clientesService;
     private final pt.studioflow.repository.RegistoEmailRepository registoEmailRepository;
-    private final pt.studioflow.service.ResumoSemanalService resumoSemanalService;
+    private final pt.studioflow.service.RelatorioPlataformaService relatorioService;
     private final AvisoPagamentoEstudioService avisoPagamentoRef;
 
     private record StudioStats(Studio studio, int users, int alunos, int alunosAtivos, int turmas, long ligados) {}
@@ -166,11 +166,12 @@ public class SuperAdminDashboardView extends VerticalLayout {
                 e -> getUI().ifPresent(ui -> ui.getPage().reload()));
         atualizar.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
 
-        Button resumo = new Button("Enviar-me o resumo", VaadinIcon.ENVELOPE_O.create(), e -> {
+        Button resumo = new Button("Enviar-me o relatório", VaadinIcon.ENVELOPE_O.create(), e -> {
             try {
-                resumoSemanalService.enviar(resumoSemanalService.getAdminEmail());
-                com.vaadin.flow.component.notification.Notification.show("Resumo enviado para "
-                        + resumoSemanalService.getAdminEmail()).addThemeVariants(
+                LocalDateTime agora = LocalDateTime.now(LISBOA);
+                relatorioService.enviar(relatorioService.getAdminEmail(), agora.minusHours(24), agora, null);
+                com.vaadin.flow.component.notification.Notification.show("Relatório das últimas 24 h enviado para "
+                        + relatorioService.getAdminEmail()).addThemeVariants(
                         com.vaadin.flow.component.notification.NotificationVariant.LUMO_SUCCESS);
             } catch (Exception ex) {
                 com.vaadin.flow.component.notification.Notification.show("Não foi possível enviar: " + ex.getMessage())

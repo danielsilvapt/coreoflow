@@ -42,6 +42,14 @@ public class ConfiguracaoPlataforma {
     /** Envia automaticamente um email de suporte sempre que surge um log de nível ERROR. */
     private boolean alertaErroAtivo = true;
 
+    /** Já foi enviado o relatório de exemplo (uma vez, no primeiro arranque com o relatório diário). */
+    @Column(name = "relatorio_exemplo_enviado")
+    private Boolean relatorioExemploEnviado;
+
+    public Boolean getRelatorioExemploEnviado() { return relatorioExemploEnviado; }
+
+    public void setRelatorioExemploEnviado(Boolean v) { this.relatorioExemploEnviado = v; }
+
     // --- Treinador de Dança IA ---
 
     /** Liga a secção "Treinador IA" no menu dos estúdios. */

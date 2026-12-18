@@ -531,6 +531,7 @@ public class MainLayout extends AppLayout implements com.vaadin.flow.router.Befo
                                         pedidosPorResolver > 0 ? String.valueOf(pedidosPorResolver) : null));
                         tabs.add(criarTab("Acessos", VaadinIcon.EYE, "#8E44AD", AcessosView.class, null));
                         tabs.add(criarTab("Logs & Erros", VaadinIcon.FILE_TEXT_O, "#E74C3C", LogsView.class, null));
+                        tabs.add(criarTab("Relatórios", VaadinIcon.FILE_TEXT_O, "#2B3A6B", RelatoriosPlataformaView.class, null));
                         tabs.add(criarTab("Falhas de email", VaadinIcon.ENVELOPE_O, "#C0392B", FalhasEmailView.class, null));
                         tabs.add(criarTab("Base de Dados", VaadinIcon.DATABASE, "#2C3E50", ExploradorBdView.class, null));
                         tabs.add(criarTab("Configurações", VaadinIcon.COG, "#607D8B", ConfiguracoesPlataformaView.class, null));
