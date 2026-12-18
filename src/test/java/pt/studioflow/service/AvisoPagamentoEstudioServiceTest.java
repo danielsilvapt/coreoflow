@@ -343,4 +343,34 @@ class AvisoPagamentoEstudioServiceTest {
         assertThat(f.temComprovativo()).isFalse();
         verify(comprovativoRepo, never()).save(any());
     }
+
+    @Test
+    void comprovativoDoEstudioFicaAAguardarEAvisaOSuperadmin() throws Exception {
+        FaturaStudio f = fatura(studio(false, null), AGORA, false);
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(comprovativoRepo.findByFatura(f)).thenReturn(java.util.Optional.empty());
+
+        service.comprovativoDoEstudio(f,
+                new AvisoPagamentoEstudioService.Anexo("transf.pdf", "application/pdf", "%PDF".getBytes()), "estudio:admin");
+
+        assertThat(f.getEstado()).isEqualTo(FaturaStudio.Estado.PENDENTE);
+        assertThat(f.aguardaConfirmacao()).isTrue();
+        assertThat(f.getComprovativoNome()).isEqualTo("transf.pdf");
+        ArgumentCaptor<MimeMessage> c = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender).send(c.capture());
+        MimeMessage m = c.getValue();
+        m.saveChanges();
+        assertThat(m.getAllRecipients()[0].toString()).isEqualTo("admin@exemplo.pt");
+        assertThat(texto(m)).contains("transf.pdf").contains("estudio:admin");
+    }
+
+    @Test
+    void comprovativoDoEstudioRecusaFaturaPaga() {
+        FaturaStudio f = fatura(studio(false, null), AGORA, false);
+        f.setEstado(FaturaStudio.Estado.PAGA);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.comprovativoDoEstudio(f,
+                new AvisoPagamentoEstudioService.Anexo("x.pdf", "application/pdf", new byte[1]), null))
+                .isInstanceOf(IllegalStateException.class);
+        verify(comprovativoRepo, never()).save(any());
+    }
 }

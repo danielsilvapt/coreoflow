@@ -279,6 +279,7 @@ public class BillingView extends VerticalLayout {
             }
             FaturaStudio f = l.fatura();
             if (f.getEstado() == FaturaStudio.Estado.PAGA) return badge("Paga", "", "#27AE60");
+            if (f.aguardaConfirmacao()) return badge("Comprovativo recebido", "", "#1976D2");
             if (f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA)))
                 return badge("Em atraso", "", "#E74C3C");
             return badge("Por pagar", "", "#E67E22");
@@ -337,8 +338,14 @@ public class BillingView extends VerticalLayout {
             }
             return h;
         }
-        Button pagar = new Button("Marcar paga", VaadinIcon.CHECK.create(), e -> abrirPagamento(f, depois));
+        Button pagar = new Button(f.aguardaConfirmacao() ? "Confirmar" : "Marcar paga", VaadinIcon.CHECK.create(),
+                e -> abrirPagamento(f, depois));
         pagar.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_SUCCESS);
+        if (f.aguardaConfirmacao()) {
+            pagar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+            pagar.getElement().setAttribute("title", "O estúdio enviou o comprovativo: confirmar o pagamento");
+        }
+        if (f.temComprovativo()) h.add(linkComprovativo(f));
         boolean atrasada = f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA));
         Span venc = new Span((atrasada ? "Venceu " : "Vence ") + pt.studioflow.util.DataUtil.formatar(f.getDataVencimento()));
         venc.getStyle().set("font-size", "12px").set("color", atrasada ? "#C62828" : "var(--cf-text-tertiary)");

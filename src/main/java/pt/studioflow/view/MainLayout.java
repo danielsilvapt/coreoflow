@@ -421,6 +421,7 @@ public class MainLayout extends AppLayout {
                         tabs.add(criarTab("Logs & Erros", VaadinIcon.FILE_TEXT_O, "#E74C3C", LogsView.class, null));
                         tabs.add(criarTab("Base de Dados", VaadinIcon.DATABASE, "#2C3E50", ExploradorBdView.class, null));
                         tabs.add(criarTab("Configurações", VaadinIcon.COG, "#607D8B", ConfiguracoesPlataformaView.class, null));
+                        tabs.add(criarTab("Novidades", VaadinIcon.MEGAPHONE, "#7B61FF", NovidadesView.class, null));
                         tabs.add(criarHeaderMenu("Comercial"));
                         long leadsAtivos = leadRepository.findAll().stream()
                                         .filter(l -> l.getEstado() != Lead.EstadoLead.GANHO && l.getEstado() != Lead.EstadoLead.PERDIDO)
@@ -580,6 +581,8 @@ public class MainLayout extends AppLayout {
                         if (studioParaModulos == null || studioParaModulos.hasModulo(pt.studioflow.model.StudioModulo.AULAS_AVULSO))
                                 tabs.add(criarSubTab("Packs de Aula Avulsa", VaadinIcon.TICKET, PackAulaView.class));
                         tabs.add(criarSubTab("Alunos-Turmas", VaadinIcon.CLIPBOARD_TEXT, TurmaAlunosView.class));
+                        if (studioParaModulos != null && studioParaModulos.getPlano() != null)
+                                tabs.add(criarSubTab("Subscrição CoreoFlow", VaadinIcon.INVOICE, SubscricaoEstudioView.class));
 
                 }
 
