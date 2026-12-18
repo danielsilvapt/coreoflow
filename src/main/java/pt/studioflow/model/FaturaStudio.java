@@ -50,6 +50,24 @@ public class FaturaStudio {
     @Column(name = "aviso_enviado_em")
     private java.time.LocalDateTime avisoEnviadoEm;
 
+    /** "MENSAL" (nulo) ou "ANUAL": uma fatura anual cobre 12 meses a partir de ano/mes. */
+    @Column(name = "periodicidade")
+    private String periodicidade;
+
+    /** Quando o superadmin emitiu o recibo ao estúdio (nulo = por emitir). */
+    @Column(name = "recibo_emitido_em")
+    private LocalDate reciboEmitidoEm;
+
+    public boolean isAnual() { return "ANUAL".equals(periodicidade); }
+    public String getPeriodicidade() { return periodicidade == null ? "MENSAL" : periodicidade; }
+    public void setPeriodicidade(String periodicidade) { this.periodicidade = periodicidade; }
+    public LocalDate getReciboEmitidoEm() { return reciboEmitidoEm; }
+    public void setReciboEmitidoEm(LocalDate reciboEmitidoEm) { this.reciboEmitidoEm = reciboEmitidoEm; }
+    public java.time.YearMonth getInicio() { return java.time.YearMonth.of(ano, mes); }
+    /** Último mês coberto por esta fatura. */
+    public java.time.YearMonth getFim() { return getInicio().plusMonths(isAnual() ? 11 : 0); }
+    public boolean cobre(java.time.YearMonth ym) { return !ym.isBefore(getInicio()) && !ym.isAfter(getFim()); }
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public Studio getStudio() { return studio; }

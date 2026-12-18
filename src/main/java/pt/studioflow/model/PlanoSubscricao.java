@@ -23,6 +23,10 @@ public class PlanoSubscricao {
     @Column(name = "preco_mensal", nullable = false)
     private double precoMensal;
 
+    /** Preço da anuidade. Nulo = 12 × preço mensal. */
+    @Column(name = "preco_anual")
+    private Double precoAnual;
+
     /** Máximo de alunos ativos. -1 = ilimitado */
     @Column(name = "limite_alunos", nullable = false)
     private int limiteAlunos = -1;
@@ -49,6 +53,10 @@ public class PlanoSubscricao {
     public void setDescricao(String descricao) { this.descricao = descricao; }
     public double getPrecoMensal() { return precoMensal; }
     public void setPrecoMensal(double precoMensal) { this.precoMensal = precoMensal; }
+    public Double getPrecoAnual() { return precoAnual; }
+    public void setPrecoAnual(Double precoAnual) { this.precoAnual = precoAnual; }
+    /** Preço anual efetivo: o definido ou, se não houver, 12 × mensal. */
+    public double getPrecoAnualEfetivo() { return precoAnual != null ? precoAnual : precoMensal * 12; }
     public int getLimiteAlunos() { return limiteAlunos; }
     public void setLimiteAlunos(int limiteAlunos) { this.limiteAlunos = limiteAlunos; }
     public String getModulosIncluidos() { return modulosIncluidos; }
