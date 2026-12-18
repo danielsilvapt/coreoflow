@@ -269,6 +269,89 @@ public class AvisoPagamentoEstudioService {
         return linhas;
     }
 
+    /** Uma linha da vista do mês: um estúdio e a fatura que cobre o mês (ou nenhuma). */
+    public record LinhaEstudioMes(Studio studio, FaturaStudio fatura, boolean emFalta) {
+        /** A fatura começa neste mês (não é uma anuidade emitida antes). */
+        public boolean faturaDoMes(YearMonth ym) { return fatura != null && fatura.getInicio().equals(ym); }
+        /** O mês está pago por uma anuidade emitida num mês anterior. */
+        public boolean cobertaPorAnuidade(YearMonth ym) { return fatura != null && !fatura.getInicio().equals(ym); }
+    }
+
+    /**
+     * Situação de um mês, um estúdio por linha: os estúdios com fatura que cobre o mês
+     * e os ativos com plano que, pelas regras, deviam ter fatura a começar nele (em falta).
+     * Ordenado: em falta primeiro, depois por pagar, depois pagos; e por nome.
+     */
+    public List<LinhaEstudioMes> situacaoMes(YearMonth ym) {
+        List<FaturaStudio> todas = faturaRepo.findAllByOrderByAnoDescMesDesc();
+        java.util.Map<Long, FaturaStudio> porEstudio = new java.util.HashMap<>();
+        for (FaturaStudio f : todas) {
+            if (f.cobre(ym)) porEstudio.putIfAbsent(f.getStudio().getId(), f);
+        }
+        List<LinhaEstudioMes> linhas = new ArrayList<>();
+        for (Studio st : studioRepo.findAll()) {
+            FaturaStudio f = porEstudio.get(st.getId());
+            if (f != null) {
+                linhas.add(new LinhaEstudioMes(st, f, false));
+            } else if (st.isAtivo() && st.getPlano() != null && !ym.isAfter(YearMonth.now(LISBOA))
+                    && deveFaturarSem(st, ym, todas)) {
+                linhas.add(new LinhaEstudioMes(st, null, true));
+            }
+        }
+        linhas.sort(Comparator.comparingInt((LinhaEstudioMes l) -> l.emFalta() ? 0
+                        : l.fatura().getEstado() != FaturaStudio.Estado.PAGA ? 1 : 2)
+                .thenComparing(l -> l.studio().getNome(), String.CASE_INSENSITIVE_ORDER));
+        return linhas;
+    }
+
+    /** Como {@link #deveFaturar}, mas com as faturas já carregadas (sem ir à BD por estúdio). */
+    private boolean deveFaturarSem(Studio studio, YearMonth periodo, List<FaturaStudio> todas) {
+        if (studio.getBillingInicio() != null && periodo.isBefore(YearMonth.from(studio.getBillingInicio()))) return false;
+        if (!studio.isBillingAnual()) return true;
+        if (periodo.getMonthValue() != mesRenovacao(studio)) return false;
+        return todas.stream().noneMatch(f -> f.getStudio().getId().equals(studio.getId()) && f.cobre(periodo));
+    }
+
+    /** Envia os avisos das faturas que começam no mês, por pagar e ainda não avisadas. Não cria faturas. */
+    public Resultado enviarAvisosPendentes(YearMonth ym) {
+        int enviados = 0, falhas = 0;
+        for (LinhaEstudioMes l : situacaoMes(ym)) {
+            FaturaStudio f = l.fatura();
+            if (f == null || !l.faturaDoMes(ym) || f.getEstado() == FaturaStudio.Estado.PAGA
+                    || f.getAvisoEnviadoEm() != null) continue;
+            try {
+                enviarAviso(f);
+                enviados++;
+            } catch (Exception e) {
+                System.err.println("Aviso de pagamento: falha para " + f.getStudio().getNome() + ": " + e.getMessage());
+                falhas++;
+            }
+        }
+        return new Resultado(0, enviados, falhas);
+    }
+
+    /** Cria as faturas em falta de um mês (as que a vista do mês mostra como "Sem fatura"). */
+    public int criarFaturasEmFalta(YearMonth ym) {
+        int n = 0;
+        for (LinhaEstudioMes l : situacaoMes(ym)) {
+            if (!l.emFalta()) continue;
+            faturaRepo.save(novaFatura(l.studio(), ym));
+            n++;
+        }
+        return n;
+    }
+
+    /**
+     * Vencimento: dia 10 do mês; mas uma fatura do mês corrente criada perto ou depois
+     * do dia 10 tem 5 dias de prazo, para não nascer já em atraso.
+     */
+    public static LocalDate vencimento(YearMonth periodo) {
+        LocalDate dia10 = periodo.atDay(DIA_VENCIMENTO);
+        LocalDate hoje = LocalDate.now(LISBOA);
+        if (!periodo.isBefore(YearMonth.from(hoje)) && dia10.isBefore(hoje.plusDays(5))) return hoje.plusDays(5);
+        return dia10;
+    }
+
     /** Cria (sem gravar) a fatura do período de um estúdio (mês, ou ano nos anuais), com vencimento a dia 10. */
     public FaturaStudio novaFatura(Studio studio, YearMonth periodo) {
         FaturaStudio f = new FaturaStudio();
@@ -281,7 +364,7 @@ public class AvisoPagamentoEstudioService {
         f.setAlunosAtivos((int) alunoRepo.findAllByStudio(studio).stream()
                 .filter(a -> a.getStatus() == Aluno.AlunoStatus.ATIVO).count());
         f.setDataEmissao(LocalDate.now(LISBOA));
-        f.setDataVencimento(periodo.atDay(DIA_VENCIMENTO));
+        f.setDataVencimento(vencimento(periodo));
         return f;
     }
 

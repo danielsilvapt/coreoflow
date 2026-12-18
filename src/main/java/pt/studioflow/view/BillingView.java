@@ -59,16 +59,17 @@ public class BillingView extends VerticalLayout {
     private final AlunoRepository alunoRepo;
     private final AvisoPagamentoEstudioService avisoPagamento;
     private final PlanoSubscricaoRepository planoRepo;
-    private Grid<FaturaStudio> grid;
+    private Grid<AvisoPagamentoEstudioService.LinhaEstudioMes> gridMes;
+    private Grid<FaturaStudio> gridPorPagar;
     private Grid<Studio> gridEstudios;
     private final Checkbox mostrarInativos = new Checkbox("Mostrar estúdios inativos");
     private TabSheet tabs;
-    /** Mês mostrado no separador Faturas; nulo = todos os meses. */
-    private YearMonth mesFaturas = YearMonth.now(ZoneId.of("Europe/Lisbon"));
+    private com.vaadin.flow.component.tabs.Tab tabPorPagar;
+    /** Mês mostrado no separador Mês. */
+    private YearMonth mes = YearMonth.now(ZoneId.of("Europe/Lisbon"));
     private final Span rotuloMes = new Span();
-    private final Span totaisMes = new Span();
-    private final HorizontalLayout resumo = new HorizontalLayout();
-    private final ComboBox<Studio> filtroStudio = new ComboBox<>();
+    private final HorizontalLayout passos = new HorizontalLayout();
+    private final Span totalPorPagar = new Span();
 
     public BillingView(FaturaStudioRepository faturaRepo,
                        StudioRepository studioRepo,
@@ -85,151 +86,320 @@ public class BillingView extends VerticalLayout {
         setPadding(false);
         addClassName("cf-page");
 
-        H2 titulo = new H2("Billing dos Estúdios");
-        titulo.getStyle().set("margin-top", "0");
+        H2 titulo = new H2("Billing");
+        titulo.getStyle().set("margin", "0");
 
-        // Resumo rápido (recalculado em atualizar())
-        resumo.setWidthFull();
-        resumo.getStyle().set("flex-wrap", "wrap").set("gap", "12px").set("margin-bottom", "16px");
+        // Ferramentas secundárias num só menu
+        com.vaadin.flow.component.menubar.MenuBar mais = new com.vaadin.flow.component.menubar.MenuBar();
+        mais.addThemeVariants(com.vaadin.flow.component.menubar.MenuBarVariant.LUMO_TERTIARY);
+        var raiz = mais.addItem(new HorizontalLayout(new Span("Mais"), VaadinIcon.CHEVRON_DOWN_SMALL.create()));
+        raiz.getSubMenu().addItem("Testar aviso para o meu email…", e -> abrirExemplo());
+        raiz.getSubMenu().addItem("Enviar-me agora o lembrete de recibos", e -> enviarLembreteRecibos());
+        raiz.getSubMenu().addItem("Planos de subscrição", e -> getUI().ifPresent(ui -> ui.navigate(PlanosSubscricaoView.class)));
+        HorizontalLayout topo = new HorizontalLayout(titulo, mais);
+        topo.setWidthFull();
+        topo.setAlignItems(FlexComponent.Alignment.CENTER);
+        topo.setJustifyContentMode(FlexComponent.JustifyContentMode.BETWEEN);
 
-        Button gerarMes = new Button("Gerar Faturas do Mês Atual", VaadinIcon.INVOICE.create(),
-                e -> gerarFaturasMesAtual());
-        gerarMes.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-        gerarMes.getStyle().set("background-color", "#2B3A6B");
+        tabs = new TabSheet();
+        tabs.setSizeFull();
+        tabs.add("Mês", criarTabMes());
+        tabPorPagar = tabs.add("Por pagar", criarTabPorPagar());
+        tabs.add("Estúdios", criarTabEstudios());
 
-        Button enviarAvisos = new Button("Enviar Avisos de Pagamento", VaadinIcon.ENVELOPE.create(),
-                e -> enviarAvisos());
-        enviarAvisos.getElement().setAttribute("title",
-                "Gera as faturas do mês que faltem e envia o aviso (valor + prazo dia 10 + IBAN) "
-                + "aos estúdios ainda não avisados, com o recibo em anexo se carregado. Corre sozinho todos os dias 5 às 9h "
-                + "(as faturas são criadas no dia 3).");
+        add(topo, tabs);
+        atualizar();
+    }
 
-        Button enviarExemplo = new Button("Enviar Exemplo", VaadinIcon.PAPERPLANE.create(),
-                e -> abrirExemplo());
-        enviarExemplo.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
-        enviarExemplo.getElement().setAttribute("title",
-                "Testar o aviso de pagamento (com recibo em anexo) para o meu email, sem enviar ao estúdio nem gravar nada.");
+    // ---------------------------------------------------------------- Mês
 
-        HorizontalLayout acoes = new HorizontalLayout(gerarMes, enviarAvisos, enviarExemplo);
-        acoes.setAlignItems(FlexComponent.Alignment.BASELINE);
-        acoes.getStyle().set("flex-wrap", "wrap");
-
-        filtroStudio.setPlaceholder("Todos os estúdios");
-        filtroStudio.setClearButtonVisible(true);
-        filtroStudio.setItemLabelGenerator(Studio::getNome);
-        filtroStudio.setItems(studioRepo.findAll().stream()
-                .sorted(Comparator.comparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER)).toList());
-        filtroStudio.setWidth("260px");
-        filtroStudio.addValueChangeListener(e -> atualizar());
+    private VerticalLayout criarTabMes() {
         Button anterior = new Button(VaadinIcon.ANGLE_LEFT.create(), e -> mudarMes(-1));
         Button seguinte = new Button(VaadinIcon.ANGLE_RIGHT.create(), e -> mudarMes(1));
         anterior.getElement().setAttribute("title", "Mês anterior");
         seguinte.getElement().setAttribute("title", "Mês seguinte");
-        Button hoje = new Button("Este mês", e -> { mesFaturas = YearMonth.now(LISBOA); atualizar(); });
-        Button todos = new Button("Todos", e -> { mesFaturas = null; atualizar(); });
-        for (Button b : List.of(anterior, seguinte, hoje, todos)) b.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
-        rotuloMes.getStyle().set("font-size", "18px").set("font-weight", "700")
-                .set("min-width", "170px").set("text-align", "center");
-        totaisMes.getStyle().set("font-size", "13px").set("color", "var(--cf-text-secondary)");
-        HorizontalLayout navMes = new HorizontalLayout(anterior, rotuloMes, seguinte, hoje, todos);
-        navMes.setAlignItems(FlexComponent.Alignment.CENTER);
-        navMes.setSpacing(false);
-        VerticalLayout historico = new VerticalLayout(navMes, totaisMes);
-        historico.setPadding(false);
-        historico.setSpacing(false);
-        HorizontalLayout cabecalhoGrid = new HorizontalLayout(historico, filtroStudio);
-        cabecalhoGrid.setWidthFull();
-        cabecalhoGrid.setAlignItems(FlexComponent.Alignment.BASELINE);
-        cabecalhoGrid.setJustifyContentMode(FlexComponent.JustifyContentMode.BETWEEN);
+        Button hoje = new Button("Este mês", e -> { mes = YearMonth.now(LISBOA); atualizar(); });
+        for (Button b : List.of(anterior, seguinte, hoje)) b.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        rotuloMes.getStyle().set("font-size", "20px").set("font-weight", "700")
+                .set("min-width", "190px").set("text-align", "center");
+        HorizontalLayout nav = new HorizontalLayout(anterior, rotuloMes, seguinte, hoje);
+        nav.setAlignItems(FlexComponent.Alignment.CENTER);
+        nav.setSpacing(false);
 
-        Button lembreteRecibos = new Button("Lembrete de Recibos", VaadinIcon.FILE_TEXT_O.create(),
-                e -> enviarLembreteRecibos());
-        lembreteRecibos.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
-        lembreteRecibos.getElement().setAttribute("title",
-                "Envia-me agora a lista dos recibos de subscrição por emitir (estúdios com \"Necessita recibo\"). "
-                + "Também sai sozinho todos os dias 3 às 9h, depois de criar as faturas do mês.");
-        acoes.add(lembreteRecibos);
+        passos.setWidthFull();
+        passos.getStyle().set("flex-wrap", "wrap").set("gap", "12px");
 
-        VerticalLayout tabFaturas = new VerticalLayout(cabecalhoGrid, criarGrid());
-        tabFaturas.setPadding(false);
-        tabFaturas.setSizeFull();
+        VerticalLayout v = new VerticalLayout(nav, passos, criarGridMes());
+        v.setPadding(false);
+        v.setSizeFull();
+        return v;
+    }
 
-        mostrarInativos.addValueChangeListener(e -> atualizar());
-        VerticalLayout tabEstudios = new VerticalLayout(mostrarInativos, criarGridEstudios());
-        tabEstudios.setPadding(false);
-        tabEstudios.setSizeFull();
-
-        tabs = new TabSheet();
-        tabs.setSizeFull();
-        tabs.add("Estúdios", tabEstudios);
-        tabs.add("Faturas", tabFaturas);
-
-        add(titulo, resumo, acoes, tabs);
+    private void mudarMes(int delta) {
+        mes = mes.plusMonths(delta);
         atualizar();
     }
 
-    private Grid<FaturaStudio> criarGrid() {
-        grid = new Grid<>(FaturaStudio.class, false);
-        grid.setSizeFull();
-        grid.addThemeVariants(GridVariant.LUMO_ROW_STRIPES);
+    private static String nomeMes(YearMonth ym) {
+        return capitalizar(ym.getMonth().getDisplayName(TextStyle.FULL, PT)) + " " + ym.getYear();
+    }
 
-        grid.addComponentColumn(f -> {
-            if (f.getEstado() == FaturaStudio.Estado.PENDENTE || f.getEstado() == FaturaStudio.Estado.VENCIDA) {
-                Button pagar = new Button("Marcar Paga", e -> {
-                    f.setEstado(FaturaStudio.Estado.PAGA);
-                    f.setDataPagamento(LocalDate.now(LISBOA));
-                    faturaRepo.save(f);
+    /** Um passo do mês: título, progresso "x de y" e (opcional) um botão de ação. */
+    private com.vaadin.flow.component.Component passo(String numero, String titulo, long feitos, long total,
+                                                      String dica, Button acao) {
+        boolean completo = total > 0 && feitos >= total;
+        Span n = new Span(completo ? "✓" : numero);
+        n.getStyle().set("display", "inline-flex").set("align-items", "center").set("justify-content", "center")
+                .set("width", "24px").set("height", "24px").set("border-radius", "50%")
+                .set("font-size", "12px").set("font-weight", "700")
+                .set("background", completo ? "#27AE60" : "var(--cf-surface-2, #eef1f6)")
+                .set("color", completo ? "white" : "var(--cf-text-secondary)");
+        Span t = new Span(titulo);
+        t.getStyle().set("font-weight", "700");
+        HorizontalLayout cab = new HorizontalLayout(n, t);
+        cab.setAlignItems(FlexComponent.Alignment.CENTER);
+        cab.getStyle().set("gap", "8px");
+        Span prog = new Span(total == 0 ? "—" : feitos + " de " + total);
+        prog.getStyle().set("font-size", "22px").set("font-weight", "700")
+                .set("color", completo ? "#27AE60" : "var(--cf-text-primary)");
+        Span d = new Span(dica);
+        d.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+        VerticalLayout card = new VerticalLayout(cab, prog, d);
+        card.setSpacing(false);
+        card.getStyle().set("gap", "4px");
+        if (acao != null) card.add(acao);
+        card.getStyle().set("background", "var(--cf-surface)").set("border-radius", "12px")
+                .set("box-shadow", "var(--cf-shadow-sm)").set("flex", "1 1 200px").set("min-width", "200px")
+                .set("padding", "14px 16px");
+        return card;
+    }
+
+    private void atualizarPassos(List<AvisoPagamentoEstudioService.LinhaEstudioMes> linhas) {
+        passos.removeAll();
+        List<FaturaStudio> doMes = linhas.stream().filter(l -> l.faturaDoMes(mes)).map(l -> l.fatura()).toList();
+        long emFalta = linhas.stream().filter(AvisoPagamentoEstudioService.LinhaEstudioMes::emFalta).count();
+        long aFaturar = doMes.size() + emFalta;
+
+        Button criar = null;
+        if (emFalta > 0) {
+            criar = new Button("Criar " + emFalta + (emFalta == 1 ? " fatura" : " faturas"), VaadinIcon.PLUS.create(), e -> {
+                int n = avisoPagamento.criarFaturasEmFalta(mes);
+                atualizar();
+                Notification.show(n + (n == 1 ? " fatura criada" : " faturas criadas") + " (sem enviar avisos)")
+                        .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+            });
+            criar.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SMALL);
+        }
+        passos.add(passo("1", "Faturas", doMes.size(), aFaturar, "Criadas sozinhas no dia 3", criar));
+
+        List<AvisoPagamentoEstudioService.LinhaEstudioMes> pedemRecibo = linhas.stream()
+                .filter(l -> l.studio().isBillingNecessitaRecibo() && (l.emFalta() || l.faturaDoMes(mes))).toList();
+        long recibos = pedemRecibo.stream().filter(l -> l.fatura() != null
+                && (l.fatura().temReciboFicheiro() || l.fatura().getReciboEmitidoEm() != null)).count();
+        passos.add(passo("2", "Recibos", recibos, pedemRecibo.size(),
+                pedemRecibo.isEmpty() ? "Nenhum estúdio pede recibo este mês" : "Carregue na coluna Recibo até dia 5", null));
+
+        List<FaturaStudio> porAvisar = doMes.stream()
+                .filter(f -> f.getEstado() != FaturaStudio.Estado.PAGA && f.getAvisoEnviadoEm() == null).toList();
+        long avisados = doMes.stream().filter(f -> f.getAvisoEnviadoEm() != null).count();
+        long avisaveis = doMes.stream().filter(f -> f.getAvisoEnviadoEm() != null || f.getEstado() != FaturaStudio.Estado.PAGA).count();
+        Button enviar = null;
+        if (!porAvisar.isEmpty()) {
+            enviar = new Button("Enviar " + porAvisar.size() + (porAvisar.size() == 1 ? " aviso" : " avisos"),
+                    VaadinIcon.ENVELOPE.create(), e -> confirmarEnviarAvisosMes(porAvisar));
+            enviar.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SMALL);
+        }
+        passos.add(passo("3", "Avisos", avisados, avisaveis, "Enviados sozinhos no dia 5, com o recibo", enviar));
+
+        long pagas = doMes.stream().filter(f -> f.getEstado() == FaturaStudio.Estado.PAGA).count();
+        double total = doMes.stream().mapToDouble(FaturaStudio::getValor).sum();
+        double pago = doMes.stream().filter(f -> f.getEstado() == FaturaStudio.Estado.PAGA).mapToDouble(FaturaStudio::getValor).sum();
+        passos.add(passo("4", "Pagamentos", pagas, doMes.size(),
+                String.format("%.2f € de %.2f € recebidos", pago, total), null));
+    }
+
+    private void confirmarEnviarAvisosMes(List<FaturaStudio> porAvisar) {
+        ConfirmDialog c = new ConfirmDialog();
+        c.setHeader("Enviar avisos de " + nomeMes(mes));
+        long semEmail = porAvisar.stream().filter(f -> f.getStudio().getEmailContacto() == null
+                || f.getStudio().getEmailContacto().isBlank()).count();
+        c.setText("Enviar o aviso de pagamento a " + porAvisar.size()
+                + (porAvisar.size() == 1 ? " estúdio" : " estúdios") + " (com o recibo em anexo, se carregado)?"
+                + (semEmail > 0 ? " " + semEmail + " sem email de contacto vão falhar." : ""));
+        c.setCancelable(true);
+        c.setCancelText("Cancelar");
+        c.setConfirmText("Enviar");
+        c.addConfirmListener(e -> {
+            AvisoPagamentoEstudioService.Resultado r = avisoPagamento.enviarAvisosPendentes(mes);
+            atualizar();
+            Notification.show(r.avisosEnviados() + " avisos enviados" + (r.falhas() > 0 ? ", " + r.falhas() + " falhas" : ""))
+                    .addThemeVariants(r.falhas() > 0 ? NotificationVariant.LUMO_ERROR : NotificationVariant.LUMO_SUCCESS);
+        });
+        c.open();
+    }
+
+    private Grid<AvisoPagamentoEstudioService.LinhaEstudioMes> criarGridMes() {
+        gridMes = new Grid<>();
+        gridMes.setSizeFull();
+        gridMes.addThemeVariants(GridVariant.LUMO_ROW_STRIPES);
+
+        gridMes.addComponentColumn(l -> {
+            Span nome = new Span(l.studio().getNome());
+            nome.getStyle().set("font-weight", "600");
+            String plano = l.fatura() != null && l.fatura().getPlano() != null ? l.fatura().getPlano().getNome()
+                    : l.studio().getPlano() != null ? l.studio().getPlano().getNome() : "—";
+            boolean anual = l.fatura() != null ? l.fatura().isAnual() : l.studio().isBillingAnual();
+            Span sub = new Span(plano + " · " + (anual ? "anual" : "mensal"));
+            sub.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+            VerticalLayout v = new VerticalLayout(nome, sub);
+            v.setPadding(false);
+            v.setSpacing(false);
+            return v;
+        }).setHeader("Estúdio").setFlexGrow(1);
+
+        gridMes.addColumn(l -> l.faturaDoMes(mes) ? String.format("%.2f €", l.fatura().getValor())
+                : l.emFalta() ? String.format("%.2f €", AvisoPagamentoEstudioService.valorPeriodo(l.studio())) : "")
+                .setHeader("Valor").setAutoWidth(true);
+
+        gridMes.addComponentColumn(l -> {
+            if (l.emFalta()) {
+                Button criar = new Button("Criar fatura", VaadinIcon.PLUS.create(), e -> {
+                    faturaRepo.save(avisoPagamento.novaFatura(l.studio(), mes));
                     atualizar();
-                    Notification.show("Fatura marcada como paga")
-                            .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
                 });
-                pagar.addThemeVariants(ButtonVariant.LUMO_SUCCESS, ButtonVariant.LUMO_SMALL);
-                return pagar;
+                criar.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_PRIMARY);
+                HorizontalLayout h = new HorizontalLayout(badge("Sem fatura", "", "#E67E22"), criar);
+                h.setAlignItems(FlexComponent.Alignment.CENTER);
+                return h;
             }
-            return new Span(pt.studioflow.util.DataUtil.formatar(f.getDataPagamento()));
-        }).setHeader("Pagamento").setAutoWidth(true);
-
-        grid.addColumn(f -> f.getStudio().getNome()).setHeader("Estúdio").setFlexGrow(1).setSortable(true);
-        grid.addColumn(f -> f.getPlano() != null ? f.getPlano().getNome() : "—").setHeader("Plano").setAutoWidth(true);
-        grid.addColumn(BillingView::periodoCurto).setHeader("Período").setAutoWidth(true)
-                .setComparator(FaturaStudio::getInicio);
-        grid.addColumn(f -> String.format("%.2f €", f.getValor())).setHeader("Valor").setAutoWidth(true);
-        grid.addColumn(f -> f.getAlunosAtivos() + " alunos").setHeader("Alunos").setAutoWidth(true);
-
-        grid.addComponentColumn(f -> {
-            String[] cfg = switch (f.getEstado()) {
-                case PENDENTE -> new String[]{"#fff3e0","#E67E22","Pendente"};
-                case PAGA     -> new String[]{"#e8f5e9","#27AE60","Paga"};
-                case VENCIDA  -> new String[]{"#fce4ec","#C62828","Vencida"};
-            };
-            Span b = new Span(cfg[2]);
-            b.getStyle().set("background",cfg[0]).set("color",cfg[1])
-                    .set("padding","2px 8px").set("border-radius","10px")
-                    .set("font-size","11px").set("font-weight","600");
-            return b;
+            if (l.cobertaPorAnuidade(mes)) {
+                return badge("Coberto pela anuidade de " + mesCurto(l.fatura().getInicio())
+                        + (l.fatura().getEstado() == FaturaStudio.Estado.PAGA ? "" : " (por pagar)"),
+                        "#eceff1", "#7f8c9b");
+            }
+            FaturaStudio f = l.fatura();
+            if (f.getEstado() == FaturaStudio.Estado.PAGA) return badge("Paga", "", "#27AE60");
+            if (f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA)))
+                return badge("Em atraso", "", "#E74C3C");
+            return badge("Por pagar", "", "#E67E22");
         }).setHeader("Estado").setAutoWidth(true);
 
-        grid.addColumn(f -> pt.studioflow.util.DataUtil.formatar(f.getDataVencimento()))
-                .setHeader("Vencimento").setAutoWidth(true);
-        grid.addColumn(f -> f.getAvisoEnviadoEm() != null
-                ? pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm()) : "—")
-                .setHeader("Aviso enviado").setAutoWidth(true);
+        gridMes.addComponentColumn(l -> l.faturaDoMes(mes) ? celulaRecibo(l.fatura()) : new Span(""))
+                .setHeader("Recibo").setAutoWidth(true);
 
-        grid.addComponentColumn(this::celulaRecibo).setHeader("Recibo").setAutoWidth(true);
+        gridMes.addComponentColumn(l -> {
+            if (!l.faturaDoMes(mes)) return new Span("");
+            FaturaStudio f = l.fatura();
+            if (f.getAvisoEnviadoEm() != null) {
+                Span s = new Span("Enviado " + pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm().toLocalDate()));
+                s.getStyle().set("font-size", "13px").set("color", "var(--cf-text-secondary)");
+                return s;
+            }
+            if (f.getEstado() == FaturaStudio.Estado.PAGA) return new Span("—");
+            Button b = new Button("Enviar", VaadinIcon.ENVELOPE.create(), e -> confirmarEnvioAviso(f));
+            b.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY);
+            return b;
+        }).setHeader("Aviso").setAutoWidth(true);
 
-        grid.addComponentColumn(f -> {
-            Button editar = iconButton(VaadinIcon.EDIT, "Editar fatura", () -> abrirEditor(f));
-            Button aviso = iconButton(VaadinIcon.ENVELOPE, f.getAvisoEnviadoEm() != null
-                    ? "Reenviar aviso de pagamento" : "Enviar aviso de pagamento", () -> confirmarEnvioAviso(f));
-            aviso.setEnabled(f.getEstado() != FaturaStudio.Estado.PAGA);
-            Button eliminar = iconButton(VaadinIcon.TRASH, "Eliminar fatura", () -> confirmarEliminar(f));
-            eliminar.addThemeVariants(ButtonVariant.LUMO_ERROR);
-            HorizontalLayout h = new HorizontalLayout(editar, aviso, eliminar);
-            h.setSpacing(false);
-            return h;
-        }).setHeader("Ações").setAutoWidth(true).setFlexGrow(0);
+        gridMes.addComponentColumn(l -> l.faturaDoMes(mes) ? celulaPagamento(l.fatura()) : new Span(""))
+                .setHeader("Pagamento").setWidth("290px").setFlexGrow(0);
 
-        return grid;
+        gridMes.addComponentColumn(l -> menuLinha(l.studio(), l.faturaDoMes(mes) ? l.fatura() : null))
+                .setWidth("80px").setFlexGrow(0);
+        return gridMes;
+    }
+
+    /** Pagamento: botão "Marcar paga" (com vencimento) ou "Paga dd/mm/aaaa". */
+    private com.vaadin.flow.component.Component celulaPagamento(FaturaStudio f) {
+        if (f.getEstado() == FaturaStudio.Estado.PAGA) {
+            Span r = new Span("Recebido " + pt.studioflow.util.DataUtil.formatar(f.getDataPagamento()));
+            r.getStyle().set("font-size", "13px").set("color", "#27AE60");
+            return r;
+        }
+        Button pagar = new Button("Marcar paga", VaadinIcon.CHECK.create(), e -> {
+            f.setEstado(FaturaStudio.Estado.PAGA);
+            f.setDataPagamento(LocalDate.now(LISBOA));
+            faturaRepo.save(f);
+            atualizar();
+            Notification.show(f.getStudio().getNome() + ": " + periodo(f) + " paga")
+                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+        });
+        pagar.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_SUCCESS);
+        boolean atrasada = f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA));
+        Span venc = new Span((atrasada ? "Venceu " : "Vence ") + pt.studioflow.util.DataUtil.formatar(f.getDataVencimento()));
+        venc.getStyle().set("font-size", "12px").set("color", atrasada ? "#C62828" : "var(--cf-text-tertiary)");
+        HorizontalLayout h = new HorizontalLayout(pagar, venc);
+        h.setAlignItems(FlexComponent.Alignment.CENTER);
+        return h;
+    }
+
+    /** Menu ⋮ de uma linha: ações da fatura (se houver) e do estúdio. */
+    private com.vaadin.flow.component.Component menuLinha(Studio st, FaturaStudio f) {
+        Button m = new Button(VaadinIcon.ELLIPSIS_DOTS_V.create());
+        m.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_ICON, ButtonVariant.LUMO_SMALL);
+        m.getElement().setAttribute("title", "Mais ações");
+        m.getElement().setAttribute("aria-label", "Mais ações");
+        com.vaadin.flow.component.contextmenu.ContextMenu sub = new com.vaadin.flow.component.contextmenu.ContextMenu(m);
+        sub.setOpenOnClick(true);
+        if (f != null) {
+            sub.addItem("Editar fatura", e -> abrirEditor(f));
+            if (f.getAvisoEnviadoEm() != null) sub.addItem("Reenviar aviso", e -> confirmarEnvioAviso(f));
+            if (f.getEstado() == FaturaStudio.Estado.PAGA) {
+                sub.addItem("Desmarcar paga", e -> {
+                    f.setEstado(FaturaStudio.Estado.PENDENTE);
+                    f.setDataPagamento(null);
+                    faturaRepo.save(f);
+                    atualizar();
+                });
+            }
+        }
+        sub.addItem("Histórico do estúdio", e -> abrirHistorico(st));
+        sub.addItem("Configurar estúdio", e -> abrirConfigEstudio(st));
+        if (f != null) {
+            var eliminar = sub.addItem("Eliminar fatura", e -> confirmarEliminar(f));
+            eliminar.getElement().getStyle().set("color", "var(--lumo-error-text-color)");
+        }
+        return m;
+    }
+
+    // ---------------------------------------------------------------- Por pagar
+
+    private VerticalLayout criarTabPorPagar() {
+        gridPorPagar = new Grid<>(FaturaStudio.class, false);
+        gridPorPagar.setSizeFull();
+        gridPorPagar.addThemeVariants(GridVariant.LUMO_ROW_STRIPES);
+        gridPorPagar.addColumn(f -> f.getStudio().getNome()).setHeader("Estúdio").setFlexGrow(1).setSortable(true);
+        gridPorPagar.addColumn(BillingView::periodoCurto).setHeader("Período").setAutoWidth(true)
+                .setComparator(FaturaStudio::getInicio);
+        gridPorPagar.addColumn(f -> String.format("%.2f €", f.getValor())).setHeader("Valor").setAutoWidth(true)
+                .setComparator(FaturaStudio::getValor);
+        gridPorPagar.addColumn(f -> f.getAvisoEnviadoEm() != null
+                ? pt.studioflow.util.DataUtil.formatar(f.getAvisoEnviadoEm().toLocalDate()) : "Não enviado")
+                .setHeader("Aviso").setAutoWidth(true);
+        gridPorPagar.addComponentColumn(this::celulaPagamento).setHeader("Pagamento").setWidth("290px").setFlexGrow(0);
+        gridPorPagar.addComponentColumn(f -> menuLinha(f.getStudio(), f)).setWidth("80px").setFlexGrow(0);
+
+        totalPorPagar.getStyle().set("font-weight", "600");
+        VerticalLayout v = new VerticalLayout(totalPorPagar, gridPorPagar);
+        v.setPadding(false);
+        v.setSizeFull();
+        return v;
+    }
+
+    // ---------------------------------------------------------------- Estúdios (tab)
+
+    private VerticalLayout criarTabEstudios() {
+        mostrarInativos.addValueChangeListener(e -> atualizar());
+        Span dica = new Span("Clique num estúdio para configurar o plano, a periodicidade, o valor e se pede recibo.");
+        dica.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+        HorizontalLayout cab = new HorizontalLayout(dica, mostrarInativos);
+        cab.setWidthFull();
+        cab.setJustifyContentMode(FlexComponent.JustifyContentMode.BETWEEN);
+        cab.setAlignItems(FlexComponent.Alignment.CENTER);
+        VerticalLayout v = new VerticalLayout(cab, criarGridEstudios());
+        v.setPadding(false);
+        v.setSizeFull();
+        return v;
     }
 
     private static Button iconButton(VaadinIcon icon, String titulo, Runnable acao) {
@@ -253,9 +423,11 @@ public class BillingView extends VerticalLayout {
         return f.isAnual() ? "Anual: " + mesCurto(f.getInicio()) + " – " + mesCurto(f.getFim()) : mesCurto(f.getInicio());
     }
 
+    /** Etiqueta colorida; o fundo é a própria cor translúcida, para ler bem em claro e escuro. */
     private static Span badge(String texto, String fundo, String cor) {
         Span b = new Span(texto);
-        b.getStyle().set("background", fundo).set("color", cor)
+        boolean solido = "white".equals(cor);
+        b.getStyle().set("background", solido ? fundo : cor + "26").set("color", solido ? cor : cor)
                 .set("padding", "2px 8px").set("border-radius", "10px")
                 .set("font-size", "11px").set("font-weight", "600").set("white-space", "nowrap");
         return b;
@@ -309,8 +481,10 @@ public class BillingView extends VerticalLayout {
             return h;
         }
 
-        h.add(iconButton(VaadinIcon.UPLOAD, "Carregar recibo (segue em anexo com o aviso de pagamento)",
-                () -> abrirUploadRecibo(f, refrescar)));
+        Button carregar = new Button("Carregar", VaadinIcon.UPLOAD.create(), e -> abrirUploadRecibo(f, refrescar));
+        carregar.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY);
+        carregar.getElement().setAttribute("title", "Carregar o recibo (segue em anexo com o aviso de pagamento)");
+        h.add(carregar);
         if (f.getReciboEmitidoEm() != null) {
             Button b = new Button(pt.studioflow.util.DataUtil.formatar(f.getReciboEmitidoEm()), e -> {
                 f.setReciboEmitidoEm(null);
@@ -321,12 +495,13 @@ public class BillingView extends VerticalLayout {
             b.getElement().setAttribute("title", "Recibo emitido (sem ficheiro) — clicar para voltar a \"por emitir\"");
             h.add(b);
         } else if (f.getStudio().isBillingNecessitaRecibo()) {
-            Button b = new Button("Marcar emitido", e -> {
+            Button b = new Button("Emitido sem ficheiro", e -> {
                 f.setReciboEmitidoEm(LocalDate.now(LISBOA));
                 faturaRepo.save(f);
                 refrescar.run();
             });
-            b.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_CONTRAST, ButtonVariant.LUMO_TERTIARY);
+            b.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY_INLINE);
+            b.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
             b.getElement().setAttribute("title", "Recibo por emitir — marcar como emitido sem carregar ficheiro");
             h.add(b);
         }
@@ -396,19 +571,13 @@ public class BillingView extends VerticalLayout {
         gridEstudios.addComponentColumn(this::situacaoEstudio).setHeader("Situação").setAutoWidth(true);
 
         gridEstudios.addComponentColumn(st -> {
-            Button cfg = iconButton(VaadinIcon.COG, "Configurar billing", () -> abrirConfigEstudio(st));
+            Button cfg = iconButton(VaadinIcon.COG, "Configurar", () -> abrirConfigEstudio(st));
             Button hist = iconButton(VaadinIcon.CALENDAR, "Histórico mês a mês", () -> abrirHistorico(st));
-            Button fat = iconButton(VaadinIcon.INVOICE, "Ver faturas", () -> {
-                mesFaturas = null;
-                filtroStudio.setValue(st);
-                atualizar();
-                tabs.setSelectedIndex(1);
-            });
-            HorizontalLayout h = new HorizontalLayout(cfg, hist, fat);
+            HorizontalLayout h = new HorizontalLayout(cfg, hist);
             h.setSpacing(false);
             return h;
-        }).setHeader("Ações").setAutoWidth(true).setFlexGrow(0);
-        gridEstudios.addItemDoubleClickListener(e -> abrirConfigEstudio(e.getItem()));
+        }).setAutoWidth(true).setFlexGrow(0);
+        gridEstudios.addItemClickListener(e -> abrirConfigEstudio(e.getItem()));
         return gridEstudios;
     }
 
@@ -789,44 +958,11 @@ public class BillingView extends VerticalLayout {
     private static final ZoneId LISBOA = ZoneId.of("Europe/Lisbon");
     private static final Locale PT = new Locale("pt", "PT");
 
-    private void gerarFaturasMesAtual() {
-        YearMonth periodo = YearMonth.now(LISBOA);
-        int geradas = 0;
-
-        for (Studio studio : studioRepo.findAll().stream().filter(Studio::isAtivo).toList()) {
-            if (studio.getPlano() == null) continue;
-            // Não gerar se já existe para este mês, ou se não é mês de fatura (anuais fora da renovação)
-            if (faturaRepo.findByStudioAndAnoAndMes(studio, periodo.getYear(), periodo.getMonthValue()).isPresent()) continue;
-            if (!avisoPagamento.deveFaturar(studio, periodo)) continue;
-            faturaRepo.save(avisoPagamento.novaFatura(studio, periodo));
-            geradas++;
-        }
-
-        atualizar();
-        Notification.show(geradas > 0
-                ? "Geradas " + geradas + " faturas para " + periodo.getMonth().getDisplayName(TextStyle.FULL, new Locale("pt")) + " " + periodo.getYear()
-                : "Nenhuma fatura a gerar este mês (já existem, ou anuais fora do mês de renovação)")
-                .addThemeVariants(geradas > 0 ? NotificationVariant.LUMO_SUCCESS : NotificationVariant.LUMO_CONTRAST);
-    }
-
-    private void enviarAvisos() {
-        AvisoPagamentoEstudioService.Resultado r = avisoPagamento.gerarEEnviar(YearMonth.now(LISBOA));
-        atualizar();
-        Notification.show(r.avisosEnviados() + " avisos enviados, " + r.faturasCriadas() + " faturas criadas"
-                + (r.falhas() > 0 ? ", " + r.falhas() + " falhas (ver logs)" : ""))
-                .addThemeVariants(r.falhas() > 0 ? NotificationVariant.LUMO_ERROR : NotificationVariant.LUMO_SUCCESS);
-    }
-
     /**
      * Teste do aviso de pagamento: escolhe o estúdio, o email e (opcional) um recibo de
      * teste. Usa a fatura do mês do estúdio, se existir (com o recibo carregado), ou uma
      * simulada. Não grava nada nem envia ao estúdio.
      */
-    private void mudarMes(int delta) {
-        mesFaturas = (mesFaturas != null ? mesFaturas : YearMonth.now(LISBOA)).plusMonths(delta);
-        atualizar();
-    }
-
     private void abrirExemplo() {
         Dialog d = new Dialog();
         d.setHeaderTitle("Testar aviso de pagamento");
@@ -901,67 +1037,27 @@ public class BillingView extends VerticalLayout {
     }
 
     private void atualizar() {
-        Studio filtro = filtroStudio.getValue();
-        List<FaturaStudio> lista = filtro != null
-                ? faturaRepo.findByStudioOrderByAnoDescMesDesc(filtro)
-                : faturaRepo.findAllByOrderByAnoDescMesDesc();
-        if (mesFaturas != null) {
-            YearMonth m = mesFaturas;
-            lista = lista.stream().filter(f -> f.cobre(m))
-                    .sorted(Comparator.comparing((FaturaStudio f) -> f.getStudio().getNome(), String.CASE_INSENSITIVE_ORDER))
-                    .toList();
-            rotuloMes.setText(capitalizar(m.getMonth().getDisplayName(TextStyle.FULL, PT)) + " " + m.getYear());
-        } else {
-            rotuloMes.setText("Todos os meses");
-        }
-        // totais: só faturas que começam no mês (uma anuidade conta no mês em que é emitida)
-        List<FaturaStudio> doMes = mesFaturas == null ? lista
-                : lista.stream().filter(f -> f.getInicio().equals(mesFaturas)).toList();
-        double faturado = doMes.stream().mapToDouble(FaturaStudio::getValor).sum();
-        double pago = doMes.stream().filter(f -> f.getEstado() == FaturaStudio.Estado.PAGA)
-                .mapToDouble(FaturaStudio::getValor).sum();
-        long cobertasAnuais = lista.size() - doMes.size();
-        totaisMes.setText(String.format("%d %s · Faturado %.2f € · Pago %.2f € · Por pagar %.2f €",
-                doMes.size(), doMes.size() == 1 ? "fatura" : "faturas", faturado, pago, faturado - pago)
-                + (cobertasAnuais > 0 ? " · + " + cobertasAnuais + " coberto(s) por anuidade" : ""));
-        grid.setItems(lista);
+        rotuloMes.setText(nomeMes(mes));
+        List<AvisoPagamentoEstudioService.LinhaEstudioMes> linhas = avisoPagamento.situacaoMes(mes);
+        gridMes.setItems(linhas);
+        atualizarPassos(linhas);
 
-        List<Studio> estudios = studioRepo.findAll().stream()
+        List<FaturaStudio> porPagar = faturaRepo.findAllByOrderByAnoDescMesDesc().stream()
+                .filter(f -> f.getEstado() != FaturaStudio.Estado.PAGA)
+                .sorted(Comparator.comparing((FaturaStudio f) -> f.getDataVencimento() != null
+                        ? f.getDataVencimento() : f.getInicio().atDay(1)))
+                .toList();
+        gridPorPagar.setItems(porPagar);
+        double total = porPagar.stream().mapToDouble(FaturaStudio::getValor).sum();
+        totalPorPagar.setText(porPagar.isEmpty() ? "Nada por pagar."
+                : String.format("%d %s por pagar · %.2f €", porPagar.size(),
+                        porPagar.size() == 1 ? "fatura" : "faturas", total));
+        tabPorPagar.setLabel(porPagar.isEmpty() ? "Por pagar" : "Por pagar (" + porPagar.size() + ")");
+
+        gridEstudios.setItems(studioRepo.findAll().stream()
                 .filter(st -> mostrarInativos.getValue() || st.isAtivo())
                 .sorted(Comparator.comparing((Studio st) -> st.getPlano() == null)
                         .thenComparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER))
-                .toList();
-        gridEstudios.setItems(estudios);
-
-        List<FaturaStudio> porPagar = faturaRepo.findAllByOrderByAnoDescMesDesc().stream()
-                .filter(f -> f.getEstado() != FaturaStudio.Estado.PAGA).toList();
-        double totalPendente = porPagar.stream().mapToDouble(FaturaStudio::getValor).sum();
-        List<Studio> comPlano = studioRepo.findAll().stream().filter(st -> st.isAtivo() && st.getPlano() != null).toList();
-        double mrr = comPlano.stream().mapToDouble(st -> AvisoPagamentoEstudioService.valorPeriodo(st)
-                / (st.isBillingAnual() ? 12 : 1)).sum();
-        resumo.removeAll();
-        resumo.add(
-            resumoCard("Faturas por Pagar", String.valueOf(porPagar.size()), "#E67E22"),
-            resumoCard("Valor por Pagar", String.format("%.2f €", totalPendente), "#E74C3C"),
-            resumoCard("Estúdios com Plano", comPlano.size() + " (" + comPlano.stream().filter(Studio::isBillingAnual).count()
-                    + " anuais)", "#1976D2"),
-            resumoCard("Receita Mensal Média", String.format("%.2f €", mrr), "#27AE60"),
-            resumoCard("Recibos por Emitir", String.valueOf(avisoPagamento.recibosPorEmitir().size()), "#8E44AD")
-        );
-    }
-
-    private VerticalLayout resumoCard(String label, String valor, String cor) {
-        Span v = new Span(valor);
-        v.getStyle().set("font-size", "24px").set("font-weight", "700").set("color", cor);
-        Span l = new Span(label);
-        l.getStyle().set("font-size", "11px").set("color", "var(--cf-text-tertiary)").set("text-transform", "uppercase");
-        VerticalLayout card = new VerticalLayout(v, l);
-        card.setAlignItems(FlexComponent.Alignment.CENTER);
-        card.setSpacing(false);
-        card.setPadding(true);
-        card.getStyle()
-                .set("background", "var(--cf-surface)").set("border-radius", "12px")
-                .set("box-shadow", "var(--cf-shadow-sm)").set("min-width", "140px");
-        return card;
+                .toList());
     }
 }
