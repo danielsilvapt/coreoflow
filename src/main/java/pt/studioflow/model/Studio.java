@@ -58,6 +58,33 @@ public class Studio {
     @JoinColumn(name = "plano_id")
     private PlanoSubscricao plano;
 
+    /** Periodicidade da cobrança da subscrição: "MENSAL" (nulo) ou "ANUAL". */
+    @Column(name = "billing_periodicidade")
+    private String billingPeriodicidade;
+
+    /** Valor personalizado por período (mês ou ano). Nulo = preço do plano. */
+    @Column(name = "billing_valor")
+    private Double billingValor;
+
+    /**
+     * Início da faturação da subscrição. Nos estúdios anuais, o mês desta data é o mês
+     * de renovação. Nulo = sem data (mensal: fatura desde sempre).
+     */
+    @Column(name = "billing_inicio")
+    private java.time.LocalDate billingInicio;
+
+    /** O estúdio quer recibo da subscrição: entra no lembrete mensal ao superadmin. */
+    @Column(name = "billing_necessita_recibo")
+    private Boolean billingNecessitaRecibo = false;
+
+    /** NIF para o recibo da subscrição. */
+    @Column(name = "billing_nif")
+    private String billingNif;
+
+    /** Notas internas de billing (só superadmin). */
+    @Column(name = "billing_notas", columnDefinition = "TEXT")
+    private String billingNotas;
+
     /**
      * Módulos ativos — lista separada por vírgulas dos valores de StudioModulo.
      * Nulo ou vazio = todos os módulos ativos (retrocompatibilidade).
@@ -691,6 +718,19 @@ public class Studio {
     public void setCheckinJanelaDepoisMin(Integer checkinJanelaDepoisMin) { this.checkinJanelaDepoisMin = checkinJanelaDepoisMin; }
 
     public PlanoSubscricao getPlano() { return plano; }
+    public boolean isBillingAnual() { return "ANUAL".equals(billingPeriodicidade); }
+    public String getBillingPeriodicidade() { return billingPeriodicidade == null ? "MENSAL" : billingPeriodicidade; }
+    public void setBillingPeriodicidade(String v) { this.billingPeriodicidade = v; }
+    public Double getBillingValor() { return billingValor; }
+    public void setBillingValor(Double v) { this.billingValor = v; }
+    public java.time.LocalDate getBillingInicio() { return billingInicio; }
+    public void setBillingInicio(java.time.LocalDate v) { this.billingInicio = v; }
+    public boolean isBillingNecessitaRecibo() { return Boolean.TRUE.equals(billingNecessitaRecibo); }
+    public void setBillingNecessitaRecibo(boolean v) { this.billingNecessitaRecibo = v; }
+    public String getBillingNif() { return billingNif; }
+    public void setBillingNif(String v) { this.billingNif = v; }
+    public String getBillingNotas() { return billingNotas; }
+    public void setBillingNotas(String v) { this.billingNotas = v; }
     public void setPlano(PlanoSubscricao plano) { this.plano = plano; }
 
     public String getModulosAtivos() { return modulosAtivos; }
