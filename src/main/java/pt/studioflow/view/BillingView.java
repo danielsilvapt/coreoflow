@@ -100,15 +100,13 @@ public class BillingView extends VerticalLayout {
                 + "aos estúdios ainda não avisados, com o recibo em anexo se carregado. Corre sozinho todos os dias 5 às 9h "
                 + "(as faturas são criadas no dia 3).");
 
-        com.vaadin.flow.component.textfield.EmailField emailExemplo =
-                new com.vaadin.flow.component.textfield.EmailField();
-        emailExemplo.setPlaceholder("email para o exemplo");
-        emailExemplo.setValue("dfc.daniel@gmail.com");
         Button enviarExemplo = new Button("Enviar Exemplo", VaadinIcon.PAPERPLANE.create(),
-                e -> enviarExemplo(emailExemplo.getValue()));
+                e -> abrirExemplo());
         enviarExemplo.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        enviarExemplo.getElement().setAttribute("title",
+                "Testar o aviso de pagamento (com recibo em anexo) para o meu email, sem enviar ao estúdio nem gravar nada.");
 
-        HorizontalLayout acoes = new HorizontalLayout(gerarMes, enviarAvisos, emailExemplo, enviarExemplo);
+        HorizontalLayout acoes = new HorizontalLayout(gerarMes, enviarAvisos, enviarExemplo);
         acoes.setAlignItems(FlexComponent.Alignment.BASELINE);
         acoes.getStyle().set("flex-wrap", "wrap");
 
@@ -798,30 +796,82 @@ public class BillingView extends VerticalLayout {
                 .addThemeVariants(r.falhas() > 0 ? NotificationVariant.LUMO_ERROR : NotificationVariant.LUMO_SUCCESS);
     }
 
-    /** Envia para o email indicado o aviso de um estúdio com plano, sem gravar nem alterar faturas. */
-    private void enviarExemplo(String para) {
-        if (para == null || para.isBlank()) {
-            Notification.show("Indique o email para o exemplo").addThemeVariants(NotificationVariant.LUMO_ERROR);
-            return;
-        }
+    /**
+     * Teste do aviso de pagamento: escolhe o estúdio, o email e (opcional) um recibo de
+     * teste. Usa a fatura do mês do estúdio, se existir (com o recibo carregado), ou uma
+     * simulada. Não grava nada nem envia ao estúdio.
+     */
+    private void abrirExemplo() {
+        Dialog d = new Dialog();
+        d.setHeaderTitle("Testar aviso de pagamento");
+        d.setWidth("520px");
         YearMonth periodo = YearMonth.now(LISBOA);
-        Studio studio = studioRepo.findAll().stream()
-                .filter(s -> s.isAtivo() && s.getPlano() != null)
-                .reduce((a, b) -> b) // o último criado: os primeiros costumam ser de teste
-                .orElse(null);
-        if (studio == null) {
-            Notification.show("Nenhum estúdio ativo com plano").addThemeVariants(NotificationVariant.LUMO_ERROR);
-            return;
-        }
-        try {
-            FaturaStudio f = faturaRepo.findByStudioAndAnoAndMes(studio, periodo.getYear(), periodo.getMonthValue())
-                    .orElseGet(() -> avisoPagamento.novaFatura(studio, periodo));
-            avisoPagamento.enviarExemplo(f, para.trim());
-            Notification.show("Exemplo (" + studio.getNome() + ") enviado para " + para.trim())
-                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
-        } catch (Exception ex) {
-            Notification.show("Falha ao enviar: " + ex.getMessage()).addThemeVariants(NotificationVariant.LUMO_ERROR);
-        }
+
+        ComboBox<Studio> studio = new ComboBox<>("Estúdio");
+        List<Studio> comPlano = studioRepo.findAll().stream().filter(st -> st.isAtivo() && st.getPlano() != null)
+                .sorted(Comparator.comparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER)).toList();
+        studio.setItems(comPlano);
+        studio.setItemLabelGenerator(st -> st.getNome() + (st.isBillingAnual() ? " (anual)" : ""));
+        studio.setWidthFull();
+        if (!comPlano.isEmpty()) studio.setValue(comPlano.get(0));
+
+        com.vaadin.flow.component.textfield.EmailField para = new com.vaadin.flow.component.textfield.EmailField("Enviar para");
+        para.setValue("dfc.daniel@gmail.com");
+        para.setWidthFull();
+
+        Span estadoFatura = new Span();
+        estadoFatura.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+        Runnable descrever = () -> {
+            Studio st = studio.getValue();
+            if (st == null) { estadoFatura.setText(""); return; }
+            FaturaStudio f = faturaRepo.findByStudioAndAnoAndMes(st, periodo.getYear(), periodo.getMonthValue()).orElse(null);
+            estadoFatura.setText(f == null
+                    ? "Sem fatura este mês: o exemplo usa uma fatura simulada de " + String.format("%.2f €", AvisoPagamentoEstudioService.valorPeriodo(st)) + "."
+                    : "Usa a fatura de " + periodo(f) + " (" + String.format("%.2f €", f.getValor()) + ")"
+                      + (f.temReciboFicheiro() ? ", com o recibo carregado " + f.getReciboNome() + "." : ", sem recibo carregado."));
+        };
+        studio.addValueChangeListener(e -> descrever.run());
+        descrever.run();
+
+        AvisoPagamentoEstudioService.Anexo[] anexo = new AvisoPagamentoEstudioService.Anexo[1];
+        com.vaadin.flow.component.upload.receivers.MemoryBuffer buffer =
+                new com.vaadin.flow.component.upload.receivers.MemoryBuffer();
+        com.vaadin.flow.component.upload.Upload upload = new com.vaadin.flow.component.upload.Upload(buffer);
+        upload.setAcceptedFileTypes("application/pdf", ".pdf", "image/png", "image/jpeg", ".png", ".jpg", ".jpeg");
+        upload.setMaxFiles(1);
+        upload.setMaxFileSize(10 * 1024 * 1024);
+        upload.setDropLabel(new Span("Recibo de teste (opcional, não é gravado)"));
+        upload.addSucceededListener(e -> {
+            try {
+                anexo[0] = new AvisoPagamentoEstudioService.Anexo(e.getFileName(), e.getMIMEType(),
+                        buffer.getInputStream().readAllBytes());
+            } catch (java.io.IOException ex) {
+                Notification.show("Falha ao ler o ficheiro").addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
+        });
+        upload.addFileRemovedListener(e -> anexo[0] = null);
+
+        d.add(new VerticalLayout(studio, estadoFatura, para, upload));
+        Button enviar = new Button("Enviar teste", VaadinIcon.PAPERPLANE.create(), e -> {
+            Studio st = studio.getValue();
+            if (st == null || para.isEmpty() || para.isInvalid()) {
+                Notification.show("Escolha o estúdio e um email válido").addThemeVariants(NotificationVariant.LUMO_ERROR);
+                return;
+            }
+            try {
+                FaturaStudio f = faturaRepo.findByStudioAndAnoAndMes(st, periodo.getYear(), periodo.getMonthValue())
+                        .orElseGet(() -> avisoPagamento.novaFatura(st, periodo));
+                avisoPagamento.enviarExemplo(f, para.getValue().trim(), anexo[0]);
+                d.close();
+                Notification.show("Exemplo (" + st.getNome() + ") enviado para " + para.getValue().trim())
+                        .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+            } catch (Exception ex) {
+                Notification.show("Falha ao enviar: " + ex.getMessage()).addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
+        });
+        enviar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        d.getFooter().add(new Button("Cancelar", e -> d.close()), enviar);
+        d.open();
     }
 
     private void atualizar() {
