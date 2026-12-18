@@ -284,8 +284,15 @@ public class BillingView extends VerticalLayout {
             FaturaStudio f = l.fatura();
             if (f.getEstado() == FaturaStudio.Estado.PAGA) return badge("Paga", "", "#27AE60");
             if (f.aguardaConfirmacao()) return badge("Comprovativo recebido", "", "#1976D2");
-            if (f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA)))
-                return badge("Em atraso", "", "#E74C3C");
+            if (f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA))) {
+                Span atraso = badge("Em atraso", "", "#E74C3C");
+                Span conta = badgeConta(l.studio());
+                if (conta == null) return atraso;
+                HorizontalLayout h = new HorizontalLayout(atraso, conta);
+                h.setSpacing(false);
+                h.getStyle().set("gap", "4px").set("flex-wrap", "wrap");
+                return h;
+            }
             return badge("Por pagar", "", "#E67E22");
         }).setHeader("Estado").setAutoWidth(true);
 
@@ -710,12 +717,43 @@ public class BillingView extends VerticalLayout {
         h.setSpacing(false);
         h.getStyle().set("gap", "4px");
         if (divida > 0.004) h.add(badge(String.format("%.2f € por pagar", divida), "#fce4ec", "#C62828"));
+        Span conta = badgeConta(st);
+        if (conta != null) h.add(conta);
         if (emFalta > 0) h.add(badge(emFalta + (emFalta == 1 ? " fatura em falta" : " faturas em falta"), "#fff3e0", "#E67E22"));
         if (h.getComponentCount() == 0) {
             if (st.getPlano() == null) h.add(new Span("—"));
             else h.add(badge("Em dia", "#e8f5e9", "#27AE60"));
         }
         return h;
+    }
+
+    /**
+     * O que o estúdio está a ver na app por causa do atraso: "Aviso na app" (faixa ao admin)
+     * ou "Acesso suspenso"; e "Sem avisos até" quando há um acordo. Null = nada.
+     */
+    private Span badgeConta(Studio st) {
+        LocalDate hoje = LocalDate.now(LISBOA);
+        if (st.getBillingDesbloqueadoAte() != null && !hoje.isAfter(st.getBillingDesbloqueadoAte())) {
+            Span b = badge("Sem avisos até " + pt.studioflow.util.DataUtil.formatar(st.getBillingDesbloqueadoAte()), "", "#7f8c9b");
+            b.getElement().setAttribute("title", "Acordo de pagamento: não vê avisos nem é suspenso até esta data.");
+            return b;
+        }
+        AvisoPagamentoEstudioService.SituacaoConta sc = avisoPagamento.situacaoConta(st, hoje);
+        if (sc.suspensa()) {
+            Span b = badge("🔒 Acesso suspenso", "", "#C62828");
+            b.getElement().setAttribute("title", "A equipa só consegue abrir a página da subscrição. Atraso de "
+                    + sc.diasAtraso() + " dias.");
+            return b;
+        }
+        if (sc.aviso()) {
+            Span b = badge("⚠ Aviso na app", "", "#E67E22");
+            b.getElement().setAttribute("title", "O admin do estúdio vê a faixa de pagamento em atraso (" + sc.diasAtraso()
+                    + " dias). " + (sc.suspendeEm() != null
+                    ? "Acesso suspenso a " + pt.studioflow.util.DataUtil.formatar(sc.suspendeEm()) + "."
+                    : "Sem suspensão automática."));
+            return b;
+        }
+        return null;
     }
 
     private void abrirConfigEstudio(Studio st) {
