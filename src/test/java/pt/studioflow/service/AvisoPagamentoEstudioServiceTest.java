@@ -373,4 +373,41 @@ class AvisoPagamentoEstudioServiceTest {
                 .isInstanceOf(IllegalStateException.class);
         verify(comprovativoRepo, never()).save(any());
     }
+
+    @Test
+    void lembreteDia15SoParaAtrasadasComAvisoSemComprovativoNemLembrete() throws Exception {
+        LocalDate hoje = LocalDate.of(2027, 1, 15);
+        java.time.LocalDateTime avisada = java.time.LocalDateTime.of(2027, 1, 5, 9, 0);
+        FaturaStudio atrasada = fatura(studio(false, null), YearMonth.of(2027, 1), false);
+        atrasada.setDataVencimento(LocalDate.of(2027, 1, 10));
+        atrasada.setAvisoEnviadoEm(avisada);
+        FaturaStudio paga = fatura(studio(false, null), YearMonth.of(2027, 1), false);
+        paga.setDataVencimento(LocalDate.of(2027, 1, 10));
+        paga.setAvisoEnviadoEm(avisada);
+        paga.setEstado(FaturaStudio.Estado.PAGA);
+        FaturaStudio comComprovativo = fatura(studio(false, null), YearMonth.of(2027, 1), false);
+        comComprovativo.setDataVencimento(LocalDate.of(2027, 1, 10));
+        comComprovativo.setAvisoEnviadoEm(avisada);
+        comComprovativo.setComprovativoEstudioEm(avisada);
+        FaturaStudio jaLembrada = fatura(studio(false, null), YearMonth.of(2026, 12), false);
+        jaLembrada.setDataVencimento(LocalDate.of(2026, 12, 10));
+        jaLembrada.setAvisoEnviadoEm(avisada);
+        jaLembrada.setLembreteEnviadoEm(avisada);
+        FaturaStudio noPrazo = fatura(studio(false, null), YearMonth.of(2027, 1), false);
+        noPrazo.setDataVencimento(LocalDate.of(2027, 1, 20));
+        noPrazo.setAvisoEnviadoEm(avisada);
+
+        assertThat(service.faturasParaLembrete(hoje)).containsExactly(atrasada);
+
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(reciboRepo.findByFatura(any())).thenReturn(java.util.Optional.empty());
+        service.enviarLembrete(atrasada);
+        assertThat(atrasada.getLembreteEnviadoEm()).isNotNull();
+        ArgumentCaptor<MimeMessage> c = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender).send(c.capture());
+        MimeMessage m = c.getValue();
+        m.saveChanges();
+        assertThat(m.getSubject()).isEqualTo("CoreoFlow — Lembrete: pagamento de janeiro de 2027 em atraso");
+        assertThat(texto(m)).contains("Ainda não recebemos o pagamento da mensalidade").contains("ultrapassado");
+    }
 }
