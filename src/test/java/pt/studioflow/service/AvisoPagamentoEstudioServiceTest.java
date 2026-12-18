@@ -45,9 +45,22 @@ class AvisoPagamentoEstudioServiceTest {
     AvisoPagamentoEstudioServiceTest() {
         ReflectionTestUtils.setField(service, "mailFrom", "noreply@coreoflow.me");
         ReflectionTestUtils.setField(service, "adminEmail", "admin@exemplo.pt");
+        ReflectionTestUtils.setField(service, "bcc", "billing@exemplo.pt");
         when(mailSender.createMimeMessage()).thenAnswer(i -> new MimeMessage(Session.getInstance(new Properties())));
         when(faturaRepo.findByStudioOrderByAnoDescMesDesc(any())).thenAnswer(i -> faturas);
         when(faturaRepo.findAllByOrderByAnoDescMesDesc()).thenAnswer(i -> faturas);
+    }
+
+    /** Texto descodificado de todas as partes da mensagem, mais os nomes dos anexos. */
+    private static String texto(jakarta.mail.Part p) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        if (p.getFileName() != null) sb.append(p.getFileName()).append('\n');
+        Object c = p.getContent();
+        if (c instanceof String str) sb.append(str);
+        else if (c instanceof jakarta.mail.Multipart mp) {
+            for (int i = 0; i < mp.getCount(); i++) sb.append(texto(mp.getBodyPart(i)));
+        }
+        return sb.toString();
     }
 
     private static PlanoSubscricao plano() {
@@ -210,7 +223,9 @@ class AvisoPagamentoEstudioServiceTest {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         m.writeTo(out);
         String raw = out.toString(java.nio.charset.StandardCharsets.UTF_8);
-        assertThat(raw).contains("recibo-dez.pdf").contains("application/pdf").contains("Segue em anexo o recibo");
+        assertThat(raw).contains("recibo-dez.pdf").contains("application/pdf");
+        assertThat(texto(m)).contains("Segue em anexo o recibo")
+                .contains("comprovativo de pagamento para billing@exemplo.pt");
         assertThat(f.getAvisoEnviadoEm()).isNotNull();
     }
 
@@ -239,5 +254,23 @@ class AvisoPagamentoEstudioServiceTest {
         service.tarefaPreparacao();
         verify(faturaRepo, times(1)).save(any());
         verify(mailSender, never()).send(any(MimeMessage.class)); // estúdio não pede recibo: sem lembrete
+    }
+
+    @Test
+    void exemploComAnexoDeTesteNaoGravaNemUsaBcc() throws Exception {
+        ReflectionTestUtils.setField(service, "bcc", "eu@exemplo.pt");
+        FaturaStudio f = fatura(studio(false, null), AGORA, false);
+        service.enviarExemplo(f, "eu@exemplo.pt",
+                new AvisoPagamentoEstudioService.Anexo("teste.pdf", "application/pdf", "%PDF".getBytes()));
+        ArgumentCaptor<MimeMessage> c = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(mailSender).send(c.capture());
+        MimeMessage m = c.getValue();
+        m.saveChanges();
+        assertThat(m.getSubject()).startsWith("[EXEMPLO]");
+        assertThat(m.getRecipients(jakarta.mail.Message.RecipientType.BCC)).isNull();
+        assertThat(m.getReplyTo()[0].toString()).isEqualTo("eu@exemplo.pt");
+        assertThat(texto(m)).contains("teste.pdf").contains("Segue em anexo o recibo")
+                .contains("comprovativo de pagamento para eu@exemplo.pt");
+        verify(faturaRepo, never()).save(any());
     }
 }

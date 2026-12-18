@@ -63,6 +63,15 @@ public class AvisoPagamentoEstudioService {
     @Value("${app.billing.bcc:dfc.daniel@gmail.com}")
     private String bcc;
 
+    /** Para onde os estúdios enviam o comprovativo de pagamento. Vazio = o do Bcc. */
+    @Value("${app.billing.email-comprovativo:}")
+    private String emailComprovativo;
+
+    private String emailComprovativo() {
+        if (emailComprovativo != null && !emailComprovativo.isBlank()) return emailComprovativo.trim();
+        return bcc != null ? bcc.trim() : "";
+    }
+
     /** Recebe o lembrete mensal dos recibos a emitir aos estúdios. */
     @Value("${app.billing.admin-email:dfc.daniel@gmail.com}")
     private String adminEmail;
@@ -291,29 +300,45 @@ public class AvisoPagamentoEstudioService {
         return faturaRepo.save(fatura);
     }
 
+    /** Um ficheiro para anexar ao aviso. */
+    public record Anexo(String nome, String tipo, byte[] dados) {
+    }
+
     /**
      * Envia o aviso de uma fatura como exemplo: o assunto leva "[EXEMPLO]", não há
-     * Bcc e a fatura não é alterada (nem precisa de estar gravada).
+     * Bcc e a fatura não é alterada (nem precisa de estar gravada). Leva o recibo
+     * carregado da fatura, ou o anexo de teste indicado (que não é gravado).
      */
     public void enviarExemplo(FaturaStudio fatura, String para) throws Exception {
-        enviar(fatura, para, false);
+        enviarExemplo(fatura, para, null);
+    }
+
+    public void enviarExemplo(FaturaStudio fatura, String para, Anexo anexoTeste) throws Exception {
+        enviar(fatura, para, false, anexoTeste);
     }
 
     private void enviar(FaturaStudio f, String para, boolean real) throws Exception {
+        enviar(f, para, real, null);
+    }
+
+    private void enviar(FaturaStudio f, String para, boolean real, Anexo anexoTeste) throws Exception {
         MimeMessage msg = mailSender.createMimeMessage();
         MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
         h.setFrom(mailFrom, "CoreoFlow");
         h.setTo(para);
         if (real && bcc != null && !bcc.isBlank() && !bcc.equalsIgnoreCase(para)) h.setBcc(bcc);
-        if (bcc != null && !bcc.isBlank()) h.setReplyTo(bcc);
+        String comprovativo = emailComprovativo();
+        if (!comprovativo.isBlank()) h.setReplyTo(comprovativo);
         h.setSubject((real ? "" : "[EXEMPLO] ") + "CoreoFlow — Aviso de pagamento "
                 + (f.isAnual() ? "da anuidade " : "de ") + descricaoPeriodo(f));
-        Optional<ReciboStudio> recibo = obterRecibo(f);
-        h.setText(textoSimples(f, recibo.isPresent()), html(f, recibo.isPresent()));
-        if (recibo.isPresent()) {
-            ReciboStudio r = recibo.get();
-            h.addAttachment(r.getNomeFicheiro(), new ByteArrayResource(r.getDados()),
-                    r.getTipo() != null ? r.getTipo() : "application/octet-stream");
+        Anexo anexo = anexoTeste;
+        if (anexo == null) {
+            anexo = obterRecibo(f).map(r -> new Anexo(r.getNomeFicheiro(), r.getTipo(), r.getDados())).orElse(null);
+        }
+        h.setText(textoSimples(f, anexo != null), html(f, anexo != null));
+        if (anexo != null) {
+            h.addAttachment(anexo.nome(), new ByteArrayResource(anexo.dados()),
+                    anexo.tipo() != null ? anexo.tipo() : "application/octet-stream");
         }
         mailSender.send(msg);
     }
@@ -358,6 +383,8 @@ public class AvisoPagamentoEstudioService {
                 + "Titular: " + titular + "\n"
                 + "Descrição: " + referencia(f) + "\n\n"
                 + (comRecibo ? "Segue em anexo o recibo.\n\n" : "")
+                + (emailComprovativo().isBlank() ? "" : "Depois de efetuar a transferência, envie por favor o comprovativo "
+                        + "de pagamento para " + emailComprovativo() + " (basta responder a este email).\n\n")
                 + "Se já efetuou o pagamento, por favor ignore este aviso.\n\n"
                 + "Obrigado,\nEquipa CoreoFlow\n";
     }
@@ -391,6 +418,9 @@ public class AvisoPagamentoEstudioService {
                 + "<div style=\"margin-top:6px;color:#6b7280\">Na descrição da transferência indique: <b>"
                 + esc(referencia(f)) + "</b></div></div>"
                 + (comRecibo ? "<p style=\"margin-top:20px\">Segue em anexo o recibo.</p>" : "")
+                + (emailComprovativo().isBlank() ? "" : "<p style=\"margin-top:20px\">Depois de efetuar a transferência, "
+                        + "envie por favor o <b>comprovativo de pagamento</b> para <a href=\"mailto:" + esc(emailComprovativo())
+                        + "\">" + esc(emailComprovativo()) + "</a> (basta responder a este email).</p>")
                 + "<p style=\"margin-top:20px\">Se já efetuou o pagamento, por favor ignore este aviso.</p>"
                 + "<p>Obrigado,<br>Equipa CoreoFlow</p></div></div>";
     }
