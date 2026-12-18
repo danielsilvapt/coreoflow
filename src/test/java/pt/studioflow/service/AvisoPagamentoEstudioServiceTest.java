@@ -37,8 +37,10 @@ class AvisoPagamentoEstudioServiceTest {
     private final JavaMailSender mailSender = mock(JavaMailSender.class);
     private final pt.studioflow.repository.ReciboStudioRepository reciboRepo =
             mock(pt.studioflow.repository.ReciboStudioRepository.class);
+    private final pt.studioflow.repository.ComprovativoStudioRepository comprovativoRepo =
+            mock(pt.studioflow.repository.ComprovativoStudioRepository.class);
     private final AvisoPagamentoEstudioService service =
-            new AvisoPagamentoEstudioService(studioRepo, faturaRepo, alunoRepo, mailSender, reciboRepo);
+            new AvisoPagamentoEstudioService(studioRepo, faturaRepo, alunoRepo, mailSender, reciboRepo, comprovativoRepo);
     private final List<FaturaStudio> faturas = new ArrayList<>();
     private static final YearMonth AGORA = YearMonth.now(ZoneId.of("Europe/Lisbon"));
 
@@ -310,5 +312,35 @@ class AvisoPagamentoEstudioServiceTest {
         ArgumentCaptor<FaturaStudio> c = ArgumentCaptor.forClass(FaturaStudio.class);
         verify(faturaRepo).save(c.capture());
         assertThat(c.getValue().getStudio()).isSameAs(mensal);
+    }
+
+    @Test
+    void registarPagamentoComComprovativoGuardaFicheiroEMarcaPaga() {
+        FaturaStudio f = fatura(studio(false, null), AGORA, false);
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(comprovativoRepo.findByFatura(f)).thenReturn(java.util.Optional.empty());
+        LocalDate dia = LocalDate.now().minusDays(2);
+
+        service.registarPagamento(f, dia,
+                new AvisoPagamentoEstudioService.Anexo("transf.pdf", "application/pdf", "%PDF".getBytes()));
+
+        assertThat(f.getEstado()).isEqualTo(FaturaStudio.Estado.PAGA);
+        assertThat(f.getDataPagamento()).isEqualTo(dia);
+        assertThat(f.getComprovativoNome()).isEqualTo("transf.pdf");
+        ArgumentCaptor<pt.studioflow.model.ComprovativoStudio> c =
+                ArgumentCaptor.forClass(pt.studioflow.model.ComprovativoStudio.class);
+        verify(comprovativoRepo).save(c.capture());
+        assertThat(c.getValue().getDados()).isEqualTo("%PDF".getBytes());
+    }
+
+    @Test
+    void registarPagamentoSemComprovativoNaoGuardaFicheiro() {
+        FaturaStudio f = fatura(studio(false, null), AGORA, false);
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        service.registarPagamento(f, null, null);
+        assertThat(f.getEstado()).isEqualTo(FaturaStudio.Estado.PAGA);
+        assertThat(f.getDataPagamento()).isNotNull();
+        assertThat(f.temComprovativo()).isFalse();
+        verify(comprovativoRepo, never()).save(any());
     }
 }
