@@ -11,6 +11,10 @@ import pt.studioflow.model.FaturaStudio;
 import pt.studioflow.model.Studio;
 import pt.studioflow.repository.AlunoRepository;
 import pt.studioflow.repository.FaturaStudioRepository;
+import pt.studioflow.repository.ReciboStudioRepository;
+import pt.studioflow.model.ReciboStudio;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.transaction.annotation.Transactional;
 import pt.studioflow.repository.StudioRepository;
 
 import java.time.LocalDate;
@@ -19,6 +23,9 @@ import java.time.Month;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -41,6 +48,7 @@ public class AvisoPagamentoEstudioService {
     private final FaturaStudioRepository faturaRepo;
     private final AlunoRepository alunoRepo;
     private final JavaMailSender mailSender;
+    private final ReciboStudioRepository reciboRepo;
 
     @Value("${app.mail.from:${spring.mail.username}}")
     private String mailFrom;
@@ -55,8 +63,14 @@ public class AvisoPagamentoEstudioService {
     @Value("${app.billing.bcc:dfc.daniel@gmail.com}")
     private String bcc;
 
+    /** Recebe o lembrete mensal dos recibos a emitir aos estúdios. */
+    @Value("${app.billing.admin-email:dfc.daniel@gmail.com}")
+    private String adminEmail;
+
     public AvisoPagamentoEstudioService(StudioRepository studioRepo, FaturaStudioRepository faturaRepo,
-                                        AlunoRepository alunoRepo, JavaMailSender mailSender) {
+                                        AlunoRepository alunoRepo, JavaMailSender mailSender,
+                                        ReciboStudioRepository reciboRepo) {
+        this.reciboRepo = reciboRepo;
         this.studioRepo = studioRepo;
         this.faturaRepo = faturaRepo;
         this.alunoRepo = alunoRepo;
@@ -66,12 +80,82 @@ public class AvisoPagamentoEstudioService {
     public record Resultado(int faturasCriadas, int avisosEnviados, int falhas) {
     }
 
-    /** Dia 5 de cada mês, 9h de Lisboa. */
+    /**
+     * Dia 3 de cada mês, 9h de Lisboa: cria as faturas do mês (sem avisar os estúdios) e
+     * envia ao superadmin a lista dos recibos por emitir, para os carregar até dia 5.
+     */
+    @Scheduled(cron = "0 0 9 3 * *", zone = "Europe/Lisbon")
+    public void tarefaPreparacao() {
+        int criadas = gerarFaturas(YearMonth.now(LISBOA));
+        System.out.println("Billing dia 3: " + criadas + " faturas criadas.");
+        try {
+            int n = enviarLembreteRecibos();
+            System.out.println("Lembrete de recibos de subscrição: " + n + " faturas por emitir recibo.");
+        } catch (Exception e) {
+            System.err.println("Lembrete de recibos de subscrição: falha ao enviar: " + e.getMessage());
+        }
+    }
+
+    /** Dia 5 de cada mês, 9h de Lisboa: avisos de pagamento (com o recibo em anexo, se carregado). */
     @Scheduled(cron = "0 0 9 5 * *", zone = "Europe/Lisbon")
     public void tarefaMensal() {
         Resultado r = gerarEEnviar(YearMonth.now(LISBOA));
         System.out.println("Avisos de pagamento aos estúdios: " + r.faturasCriadas() + " faturas criadas, "
                 + r.avisosEnviados() + " avisos enviados, " + r.falhas() + " falhas.");
+    }
+
+    /** Cria as faturas do período que faltem (estúdios ativos com plano), sem enviar nada. */
+    public int gerarFaturas(YearMonth periodo) {
+        int criadas = 0;
+        for (Studio studio : studioRepo.findAll()) {
+            if (!studio.isAtivo() || studio.getPlano() == null) continue;
+            if (faturaRepo.findByStudioAndAnoAndMes(studio, periodo.getYear(), periodo.getMonthValue()).isPresent()) continue;
+            if (!deveFaturar(studio, periodo)) continue;
+            faturaRepo.save(novaFatura(studio, periodo));
+            criadas++;
+        }
+        return criadas;
+    }
+
+    // ---------------------------------------------------------------- recibos (ficheiro)
+
+    /** Guarda (ou substitui) o ficheiro do recibo da fatura e marca o recibo como emitido. */
+    @Transactional
+    public FaturaStudio guardarRecibo(FaturaStudio fatura, String nome, String tipo, byte[] dados) {
+        ReciboStudio r = reciboRepo.findByFatura(fatura).orElseGet(ReciboStudio::new);
+        r.setFatura(fatura);
+        r.setNomeFicheiro(nome);
+        r.setTipo(tipo);
+        r.setDados(dados);
+        r.setCarregadoEm(LocalDateTime.now(LISBOA));
+        reciboRepo.save(r);
+        fatura.setReciboNome(nome);
+        if (fatura.getReciboEmitidoEm() == null) fatura.setReciboEmitidoEm(LocalDate.now(LISBOA));
+        return faturaRepo.save(fatura);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<ReciboStudio> obterRecibo(FaturaStudio fatura) {
+        if (!fatura.temReciboFicheiro() || fatura.getId() == null) return Optional.empty();
+        Optional<ReciboStudio> r = reciboRepo.findByFatura(fatura);
+        r.ifPresent(x -> x.getDados()); // carregar dentro da transação
+        return r;
+    }
+
+    /** Apaga o ficheiro do recibo; o recibo volta a "por emitir". */
+    @Transactional
+    public FaturaStudio removerRecibo(FaturaStudio fatura) {
+        reciboRepo.findByFatura(fatura).ifPresent(reciboRepo::delete);
+        fatura.setReciboNome(null);
+        fatura.setReciboEmitidoEm(null);
+        return faturaRepo.save(fatura);
+    }
+
+    /** Elimina a fatura e o seu recibo. */
+    @Transactional
+    public void eliminarFatura(FaturaStudio fatura) {
+        reciboRepo.findByFatura(fatura).ifPresent(reciboRepo::delete);
+        faturaRepo.deleteById(fatura.getId());
     }
 
     /**
@@ -84,9 +168,12 @@ public class AvisoPagamentoEstudioService {
             if (!studio.isAtivo() || studio.getPlano() == null) continue;
             Optional<FaturaStudio> existente = faturaRepo.findByStudioAndAnoAndMes(
                     studio, periodo.getYear(), periodo.getMonthValue());
-            FaturaStudio fatura = existente.orElseGet(() -> novaFatura(studio, periodo));
-            if (existente.isEmpty()) {
-                fatura = faturaRepo.save(fatura);
+            FaturaStudio fatura;
+            if (existente.isPresent()) {
+                fatura = existente.get();
+            } else {
+                if (!deveFaturar(studio, periodo)) continue;
+                fatura = faturaRepo.save(novaFatura(studio, periodo));
                 criadas++;
             }
             if (fatura.getEstado() == FaturaStudio.Estado.PAGA || fatura.getAvisoEnviadoEm() != null) continue;
@@ -109,14 +196,79 @@ public class AvisoPagamentoEstudioService {
         return new Resultado(criadas, enviados, falhas);
     }
 
-    /** Cria (sem gravar) a fatura do mês de um estúdio, com vencimento a dia 10. */
+    /** Valor de um período (mês ou ano) do estúdio: o personalizado ou o preço do plano. */
+    public static double valorPeriodo(Studio studio) {
+        if (studio.getBillingValor() != null) return studio.getBillingValor();
+        if (studio.getPlano() == null) return 0;
+        return studio.isBillingAnual() ? studio.getPlano().getPrecoAnualEfetivo() : studio.getPlano().getPrecoMensal();
+    }
+
+    /** Mês em que a anuidade de um estúdio anual é cobrada (o mês de início; janeiro se não houver). */
+    public static int mesRenovacao(Studio studio) {
+        return studio.getBillingInicio() != null ? studio.getBillingInicio().getMonthValue() : 1;
+    }
+
+    /**
+     * Se, pelas regras do estúdio, o mês deve ter uma fatura a começar nele: tem plano,
+     * já começou a faturação e (nos anuais) é o mês de renovação. Não vê se já existe.
+     */
+    public boolean deveFaturar(Studio studio, YearMonth periodo) {
+        if (studio.getPlano() == null) return false;
+        if (studio.getBillingInicio() != null && periodo.isBefore(YearMonth.from(studio.getBillingInicio()))) return false;
+        if (!studio.isBillingAnual()) return true;
+        if (periodo.getMonthValue() != mesRenovacao(studio)) return false;
+        // não duplicar se outra fatura (ex.: mensal antiga) já cobre este mês
+        return faturaQueCobre(faturaRepo.findByStudioOrderByAnoDescMesDesc(studio), periodo) == null;
+    }
+
+    /** A fatura (mensal ou anual) que cobre o mês, ou nulo. */
+    public static FaturaStudio faturaQueCobre(List<FaturaStudio> faturas, YearMonth ym) {
+        for (FaturaStudio f : faturas) if (f.cobre(ym)) return f;
+        return null;
+    }
+
+    /** Uma linha do histórico mês a mês de um estúdio. */
+    public record LinhaMes(YearMonth mes, FaturaStudio fatura, boolean inicioDaFatura, boolean esperada) {
+        /** Mês sem fatura que, pelas regras atuais, devia ter uma. */
+        public boolean emFalta() { return fatura == null && esperada; }
+    }
+
+    /**
+     * Histórico mês a mês de um estúdio, do mais recente para o mais antigo: desde o início
+     * da faturação (ou da 1.ª fatura) até ao mês atual, ou até onde chegue uma anuidade. No
+     * máximo 36 meses.
+     */
+    public List<LinhaMes> historico(Studio studio) {
+        List<FaturaStudio> faturas = faturaRepo.findByStudioOrderByAnoDescMesDesc(studio);
+        YearMonth atual = YearMonth.now(LISBOA);
+        YearMonth fim = atual;
+        for (FaturaStudio f : faturas) if (f.getFim().isAfter(fim)) fim = f.getFim();
+        YearMonth inicio = studio.getBillingInicio() != null ? YearMonth.from(studio.getBillingInicio()) : atual;
+        for (FaturaStudio f : faturas) if (f.getInicio().isBefore(inicio)) inicio = f.getInicio();
+        if (inicio.isBefore(fim.minusMonths(35))) inicio = fim.minusMonths(35);
+        List<LinhaMes> linhas = new ArrayList<>();
+        for (YearMonth ym = fim; !ym.isBefore(inicio); ym = ym.minusMonths(1)) {
+            FaturaStudio f = faturaQueCobre(faturas, ym);
+            boolean esperada = false;
+            if (f == null && studio.isAtivo() && studio.getPlano() != null && !ym.isAfter(atual)) {
+                boolean depoisInicio = studio.getBillingInicio() == null
+                        || !ym.isBefore(YearMonth.from(studio.getBillingInicio()));
+                esperada = depoisInicio && (!studio.isBillingAnual() || ym.getMonthValue() == mesRenovacao(studio));
+            }
+            linhas.add(new LinhaMes(ym, f, f != null && f.getInicio().equals(ym), esperada));
+        }
+        return linhas;
+    }
+
+    /** Cria (sem gravar) a fatura do período de um estúdio (mês, ou ano nos anuais), com vencimento a dia 10. */
     public FaturaStudio novaFatura(Studio studio, YearMonth periodo) {
         FaturaStudio f = new FaturaStudio();
         f.setStudio(studio);
         f.setPlano(studio.getPlano());
         f.setAno(periodo.getYear());
         f.setMes(periodo.getMonthValue());
-        f.setValor(studio.getPlano().getPrecoMensal());
+        f.setPeriodicidade(studio.isBillingAnual() ? "ANUAL" : "MENSAL");
+        f.setValor(valorPeriodo(studio));
         f.setAlunosAtivos((int) alunoRepo.findAllByStudio(studio).stream()
                 .filter(a -> a.getStatus() == Aluno.AlunoStatus.ATIVO).count());
         f.setDataEmissao(LocalDate.now(LISBOA));
@@ -154,10 +306,24 @@ public class AvisoPagamentoEstudioService {
         h.setTo(para);
         if (real && bcc != null && !bcc.isBlank() && !bcc.equalsIgnoreCase(para)) h.setBcc(bcc);
         if (bcc != null && !bcc.isBlank()) h.setReplyTo(bcc);
-        String periodo = nomeMes(f.getMes()) + " de " + f.getAno();
-        h.setSubject((real ? "" : "[EXEMPLO] ") + "CoreoFlow — Aviso de pagamento de " + periodo);
-        h.setText(textoSimples(f), html(f));
+        h.setSubject((real ? "" : "[EXEMPLO] ") + "CoreoFlow — Aviso de pagamento "
+                + (f.isAnual() ? "da anuidade " : "de ") + descricaoPeriodo(f));
+        Optional<ReciboStudio> recibo = obterRecibo(f);
+        h.setText(textoSimples(f, recibo.isPresent()), html(f, recibo.isPresent()));
+        if (recibo.isPresent()) {
+            ReciboStudio r = recibo.get();
+            h.addAttachment(r.getNomeFicheiro(), new ByteArrayResource(r.getDados()),
+                    r.getTipo() != null ? r.getTipo() : "application/octet-stream");
+        }
         mailSender.send(msg);
+    }
+
+    /** "março de 2027" ou, numa anuidade, "março de 2027 a fevereiro de 2028". */
+    public static String descricaoPeriodo(FaturaStudio f) {
+        String ini = nomeMes(f.getMes()) + " de " + f.getAno();
+        if (!f.isAnual()) return ini;
+        YearMonth fim = f.getFim();
+        return ini + " a " + nomeMes(fim.getMonthValue()) + " de " + fim.getYear();
     }
 
     private static String nomeMes(int mes) {
@@ -175,26 +341,30 @@ public class AvisoPagamentoEstudioService {
     }
 
     private String referencia(FaturaStudio f) {
-        return "CoreoFlow " + f.getStudio().getNome() + " " + String.format("%02d/%d", f.getMes(), f.getAno());
+        return "CoreoFlow " + f.getStudio().getNome() + " " + (f.isAnual() ? "anual " : "")
+                + String.format("%02d/%d", f.getMes(), f.getAno());
     }
 
-    private String textoSimples(FaturaStudio f) {
+    private String textoSimples(FaturaStudio f, boolean comRecibo) {
         return "Olá " + f.getStudio().getNome() + ",\n\n"
-                + "A mensalidade da subscrição CoreoFlow referente a " + nomeMes(f.getMes()) + " de " + f.getAno()
-                + " já está disponível para pagamento.\n\n"
-                + "Plano: " + (f.getPlano() != null ? f.getPlano().getNome() : "—") + "\n"
+                + (f.isAnual() ? "A anuidade" : "A mensalidade") + " da subscrição CoreoFlow referente a "
+                + descricaoPeriodo(f) + " já está disponível para pagamento.\n\n"
+                + "Plano: " + (f.getPlano() != null ? f.getPlano().getNome() : "—")
+                + (f.isAnual() ? " (anual)" : "") + "\n"
                 + "Valor: " + euros(f.getValor()) + "\n"
                 + "Prazo de pagamento: até " + prazo(f) + "\n\n"
                 + "Pagamento por transferência bancária\n"
                 + "IBAN: " + iban + "\n"
                 + "Titular: " + titular + "\n"
                 + "Descrição: " + referencia(f) + "\n\n"
+                + (comRecibo ? "Segue em anexo o recibo.\n\n" : "")
                 + "Se já efetuou o pagamento, por favor ignore este aviso.\n\n"
                 + "Obrigado,\nEquipa CoreoFlow\n";
     }
 
-    private String html(FaturaStudio f) {
-        String plano = f.getPlano() != null ? esc(capitalizar(f.getPlano().getNome())) : "—";
+    private String html(FaturaStudio f, boolean comRecibo) {
+        String plano = (f.getPlano() != null ? esc(capitalizar(f.getPlano().getNome())) : "—")
+                + (f.isAnual() ? " (anual)" : "");
         String linha = "padding:8px 0;border-top:1px solid #f0f0f0;";
         return "<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#1f2937\">"
                 + "<div style=\"background:#2B3A6B;color:#fff;padding:20px 24px;border-radius:12px 12px 0 0\">"
@@ -202,8 +372,9 @@ public class AvisoPagamentoEstudioService {
                 + "<div style=\"font-size:13px;opacity:.85\">Aviso de pagamento</div></div>"
                 + "<div style=\"border:1px solid #e5e7eb;border-top:none;padding:24px;border-radius:0 0 12px 12px\">"
                 + "<p>Olá <b>" + esc(f.getStudio().getNome()) + "</b>,</p>"
-                + "<p>A mensalidade da subscrição CoreoFlow referente a <b>" + nomeMes(f.getMes()) + " de "
-                + f.getAno() + "</b> já está disponível para pagamento.</p>"
+                + "<p>" + (f.isAnual() ? "A anuidade" : "A mensalidade")
+                + " da subscrição CoreoFlow referente a <b>" + descricaoPeriodo(f)
+                + "</b> já está disponível para pagamento.</p>"
                 + "<table style=\"width:100%;border-collapse:collapse;margin:16px 0;font-size:14px\">"
                 + "<tr><td style=\"padding:8px 0;color:#6b7280\">Plano</td>"
                 + "<td style=\"padding:8px 0;text-align:right\"><b>" + plano + "</b></td></tr>"
@@ -219,8 +390,72 @@ public class AvisoPagamentoEstudioService {
                 + "<div>Titular: " + esc(titular) + "</div>"
                 + "<div style=\"margin-top:6px;color:#6b7280\">Na descrição da transferência indique: <b>"
                 + esc(referencia(f)) + "</b></div></div>"
+                + (comRecibo ? "<p style=\"margin-top:20px\">Segue em anexo o recibo.</p>" : "")
                 + "<p style=\"margin-top:20px\">Se já efetuou o pagamento, por favor ignore este aviso.</p>"
                 + "<p>Obrigado,<br>Equipa CoreoFlow</p></div></div>";
+    }
+
+    /** Faturas de estúdios que pedem recibo e cujo recibo ainda não foi emitido, mais antigas primeiro. */
+    public List<FaturaStudio> recibosPorEmitir() {
+        return faturaRepo.findAllByOrderByAnoDescMesDesc().stream()
+                .filter(f -> f.getStudio().isBillingNecessitaRecibo() && f.getReciboEmitidoEm() == null)
+                .sorted(Comparator.comparing(FaturaStudio::getInicio)
+                        .thenComparing(f -> f.getStudio().getNome(), String.CASE_INSENSITIVE_ORDER))
+                .toList();
+    }
+
+    /**
+     * Envia ao superadmin a lista dos recibos de subscrição por emitir (estúdios com
+     * "Necessita recibo"). Corre no dia 3, para os recibos serem carregados e seguirem
+     * em anexo com os avisos do dia 5. Não envia nada se a lista
+     * estiver vazia. Devolve o número de faturas listadas.
+     */
+    public int enviarLembreteRecibos() throws Exception {
+        List<FaturaStudio> lista = recibosPorEmitir();
+        if (lista.isEmpty() || adminEmail == null || adminEmail.isBlank()) return 0;
+        MimeMessage msg = mailSender.createMimeMessage();
+        MimeMessageHelper h = new MimeMessageHelper(msg, true, "UTF-8");
+        h.setFrom(mailFrom, "CoreoFlow");
+        h.setTo(adminEmail.trim());
+        YearMonth atual = YearMonth.now(LISBOA);
+        h.setSubject("CoreoFlow — " + lista.size() + (lista.size() == 1 ? " recibo" : " recibos")
+                + " de subscrição por emitir (" + nomeMes(atual.getMonthValue()) + " de " + atual.getYear() + ")");
+        StringBuilder txt = new StringBuilder("Recibos de subscrição por emitir aos estúdios:\n\n");
+        StringBuilder rows = new StringBuilder();
+        String td = "padding:6px 8px;border-top:1px solid #eee;";
+        double total = 0;
+        for (FaturaStudio f : lista) {
+            Studio st = f.getStudio();
+            String estado = switch (f.getEstado()) { case PAGA -> "Paga"; case VENCIDA -> "Vencida"; default -> "Pendente"; };
+            String nif = st.getBillingNif() != null && !st.getBillingNif().isBlank() ? st.getBillingNif() : "—";
+            total += f.getValor();
+            txt.append("- ").append(st.getNome()).append(" | NIF ").append(nif).append(" | ")
+               .append(descricaoPeriodo(f)).append(" | ").append(euros(f.getValor())).append(" | ").append(estado).append("\n");
+            rows.append("<tr><td style=\"").append(td).append("\"><b>").append(esc(st.getNome())).append("</b>")
+                .append(st.getEmailContacto() != null ? "<br><span style=\"color:#6b7280;font-size:12px\">"
+                        + esc(st.getEmailContacto()) + "</span>" : "").append("</td>")
+                .append("<td style=\"").append(td).append("\">").append(esc(nif)).append("</td>")
+                .append("<td style=\"").append(td).append("\">").append(esc(descricaoPeriodo(f))).append("</td>")
+                .append("<td style=\"").append(td).append("text-align:right\">").append(euros(f.getValor())).append("</td>")
+                .append("<td style=\"").append(td).append("\">").append(estado).append("</td></tr>");
+        }
+        txt.append("\nTotal: ").append(euros(total))
+           .append("\n\nCarregue os recibos em Billing até dia 5: seguem em anexo com o aviso de pagamento.\n");
+        String th = "padding:6px 8px;text-align:left;color:#6b7280;font-weight:600;";
+        String html = "<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:680px;color:#1f2937\">"
+                + "<h2 style=\"color:#2B3A6B;margin:0 0 8px\">Recibos de subscrição por emitir</h2>"
+                + "<p>Estes estúdios pedem recibo e ainda não o receberam:</p>"
+                + "<table style=\"width:100%;border-collapse:collapse;font-size:14px\"><tr>"
+                + "<th style=\"" + th + "\">Estúdio</th><th style=\"" + th + "\">NIF</th>"
+                + "<th style=\"" + th + "\">Período</th><th style=\"" + th + "text-align:right\">Valor</th>"
+                + "<th style=\"" + th + "\">Estado</th></tr>" + rows
+                + "<tr><td colspan=\"3\" style=\"" + td + "font-weight:700\">Total</td><td style=\"" + td
+                + "text-align:right;font-weight:700\">" + euros(total) + "</td><td style=\"" + td + "\"></td></tr>"
+                + "</table><p style=\"margin-top:16px\">Carregue os recibos em <b>Billing</b> até dia 5: "
+                + "seguem em anexo com o aviso de pagamento aos estúdios.</p></div>";
+        h.setText(txt.toString(), html);
+        mailSender.send(msg);
+        return lista.size();
     }
 
     private static String capitalizar(String s) {

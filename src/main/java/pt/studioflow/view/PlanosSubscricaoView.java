@@ -5,6 +5,9 @@ import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.checkbox.CheckboxGroup;
 import com.vaadin.flow.component.checkbox.CheckboxGroupVariant;
 import com.vaadin.flow.component.combobox.ComboBox;
+import com.vaadin.flow.component.combobox.MultiSelectComboBox;
+import com.vaadin.flow.component.confirmdialog.ConfirmDialog;
+import com.vaadin.flow.component.orderedlayout.FlexComponent;
 import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.formlayout.FormLayout;
 import com.vaadin.flow.component.grid.Grid;
@@ -29,7 +32,11 @@ import pt.studioflow.model.StudioModulo;
 import pt.studioflow.repository.PlanoSubscricaoRepository;
 import pt.studioflow.repository.StudioRepository;
 
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -67,7 +74,7 @@ public class PlanosSubscricaoView extends VerticalLayout {
 
         grid.addComponentColumn(p -> {
             Button editar = ViewUtils.botaoEditar(e -> abrirDialogPlano(p));
-            Button atribuir = new Button("Atribuir Studio", e -> abrirAtribuirStudio(p));
+            Button atribuir = new Button("Estúdios", VaadinIcon.BUILDING.create(), e -> abrirAtribuirStudio(p));
             atribuir.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
             return new HorizontalLayout(editar, atribuir);
         }).setHeader("Ações").setAutoWidth(true);
@@ -80,7 +87,7 @@ public class PlanosSubscricaoView extends VerticalLayout {
             return b;
         }).setHeader("Plano").setAutoWidth(true);
 
-        grid.addColumn(p -> String.format("%.2f €/mês", p.getPrecoMensal()))
+        grid.addColumn(p -> String.format("%.2f €/mês · %.2f €/ano", p.getPrecoMensal(), p.getPrecoAnualEfetivo()))
                 .setHeader("Preço").setAutoWidth(true).setSortable(true);
         grid.addColumn(p -> p.getLimiteAlunos() < 0 ? "Ilimitado" : p.getLimiteAlunos() + " alunos")
                 .setHeader("Limite").setAutoWidth(true);
@@ -117,6 +124,15 @@ public class PlanosSubscricaoView extends VerticalLayout {
         preco.setMin(0); preco.setWidthFull();
         preco.setValue(plano.getPrecoMensal());
 
+        NumberField precoAnual = new NumberField("Preço anual (€)");
+        precoAnual.setMin(0); precoAnual.setWidthFull();
+        precoAnual.setClearButtonVisible(true);
+        precoAnual.setValue(plano.getPrecoAnual());
+        precoAnual.setHelperText("Vazio = 12 × mensal");
+        preco.addValueChangeListener(e -> precoAnual.setPlaceholder(
+                e.getValue() != null ? String.format("%.2f", e.getValue() * 12) : ""));
+        precoAnual.setPlaceholder(String.format("%.2f", plano.getPrecoMensal() * 12));
+
         IntegerField limite = new IntegerField("Limite de alunos (-1 = ilimitado)");
         limite.setWidthFull();
         limite.setValue(plano.getLimiteAlunos() == 0 ? -1 : plano.getLimiteAlunos());
@@ -148,6 +164,7 @@ public class PlanosSubscricaoView extends VerticalLayout {
             plano.setNome(nome.getValue().trim());
             plano.setCor(cor.getValue().trim());
             plano.setPrecoMensal(preco.getValue() != null ? preco.getValue() : 0);
+            plano.setPrecoAnual(precoAnual.getValue());
             plano.setLimiteAlunos(limite.getValue() != null ? limite.getValue() : -1);
             plano.setDescricao(descricao.getValue().trim());
             plano.setModulosIncluidos(modulos.getValue().stream()
@@ -159,53 +176,103 @@ public class PlanosSubscricaoView extends VerticalLayout {
         });
         guardar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
 
-        dialog.add(new VerticalLayout(new FormLayout(nome, cor, preco, limite, descricao), modulos));
+        dialog.add(new VerticalLayout(new FormLayout(nome, cor, preco, precoAnual, limite, descricao), modulos));
         dialog.getFooter().add(new Button("Cancelar", e -> dialog.close()), guardar);
         dialog.open();
     }
 
+    /**
+     * Estúdios do plano: lista os que o têm (com "Retirar" em cada um) e permite atribuí-lo
+     * a vários de uma vez. Periodicidade, valor e recibo configuram-se em Billing → Estúdios.
+     */
     private void abrirAtribuirStudio(PlanoSubscricao plano) {
         Dialog dialog = new Dialog();
-        dialog.setHeaderTitle("Atribuir Plano: " + plano.getNome());
-        dialog.setWidth("400px");
+        dialog.setHeaderTitle("Estúdios no plano " + plano.getNome());
+        dialog.setWidth("640px");
 
-        ComboBox<Studio> studioCombo = new ComboBox<>("Estúdio");
-        studioCombo.setItems(studioRepo.findAll().stream().filter(Studio::isAtivo).toList());
-        studioCombo.setItemLabelGenerator(st -> st.getNome()
-                + (st.getPlano() != null ? " (" + st.getPlano().getNome() + ")" : ""));
-        studioCombo.setWidthFull();
+        Grid<Studio> noPlano = new Grid<>(Studio.class, false);
+        noPlano.setAllRowsVisible(true);
+        noPlano.addThemeVariants(GridVariant.LUMO_COMPACT);
+        MultiSelectComboBox<Studio> adicionar = new MultiSelectComboBox<>("Atribuir a");
+        adicionar.setWidthFull();
+        adicionar.setItemLabelGenerator(st -> st.getNome()
+                + (st.getPlano() != null ? " (hoje: " + st.getPlano().getNome() + ")" : ""));
+        Span vazio = new Span("Nenhum estúdio neste plano.");
+        vazio.getStyle().set("color", "var(--cf-text-tertiary)");
 
-        Button guardar = new Button("Atribuir", e -> {
-            if (studioCombo.getValue() == null) { Notification.show("Seleciona um estúdio"); return; }
-            Studio s = studioCombo.getValue();
-            s.setPlano(plano);
-            studioRepo.save(s);
+        Runnable recarregar = () -> {
+            List<Studio> todos = studioRepo.findAll().stream()
+                    .sorted(Comparator.comparing(Studio::getNome, String.CASE_INSENSITIVE_ORDER)).toList();
+            List<Studio> deste = todos.stream()
+                    .filter(st -> st.getPlano() != null && st.getPlano().getId().equals(plano.getId())).toList();
+            noPlano.setItems(deste);
+            noPlano.setVisible(!deste.isEmpty());
+            vazio.setVisible(deste.isEmpty());
+            adicionar.clear();
+            adicionar.setItems(todos.stream().filter(Studio::isAtivo)
+                    .filter(st -> st.getPlano() == null || !st.getPlano().getId().equals(plano.getId())).toList());
             atualizar();
-            dialog.close();
-            Notification.show("Plano " + plano.getNome() + " atribuído a " + s.getNome())
-                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
-        });
-        guardar.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        };
 
-        // Sem plano = o estúdio deixa de ter faturas e avisos de pagamento da plataforma.
-        Button retirar = new Button("Retirar plano", e -> {
-            Studio s = studioCombo.getValue();
-            if (s == null) { Notification.show("Seleciona um estúdio"); return; }
-            if (s.getPlano() == null || !s.getPlano().getId().equals(plano.getId())) {
-                Notification.show(s.getNome() + " não está no plano " + plano.getNome());
-                return;
+        noPlano.addColumn(st -> st.getNome() + (st.isAtivo() ? "" : " (inativo)")).setHeader("Estúdio").setFlexGrow(1);
+        noPlano.addColumn(st -> st.isBillingAnual() ? "Anual" : "Mensal").setHeader("Periodicidade").setAutoWidth(true);
+        noPlano.addColumn(st -> st.getBillingValor() != null
+                ? String.format("%.2f € (pers.)", st.getBillingValor())
+                : String.format("%.2f €", st.isBillingAnual() ? plano.getPrecoAnualEfetivo() : plano.getPrecoMensal()))
+                .setHeader("Valor").setAutoWidth(true);
+        noPlano.addComponentColumn(st -> {
+            Button retirar = new Button("Retirar", VaadinIcon.CLOSE_SMALL.create(), e -> {
+                ConfirmDialog c = new ConfirmDialog();
+                c.setHeader("Retirar plano a " + st.getNome() + "?");
+                c.setText("Deixa de ter faturas e avisos de pagamento da plataforma. As faturas já emitidas mantêm-se. "
+                        + "Os módulos do estúdio não mudam.");
+                c.setCancelable(true);
+                c.setCancelText("Cancelar");
+                c.setConfirmText("Retirar");
+                c.setConfirmButtonTheme("error primary");
+                c.addConfirmListener(ev -> {
+                    st.setPlano(null);
+                    studioRepo.save(st);
+                    recarregar.run();
+                    Notification.show("Plano retirado a " + st.getNome())
+                            .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+                });
+                c.open();
+            });
+            retirar.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_SMALL);
+            return retirar;
+        }).setAutoWidth(true).setFlexGrow(0);
+
+        Button atribuir = new Button("Atribuir", VaadinIcon.PLUS.create(), e -> {
+            if (adicionar.getValue().isEmpty()) { Notification.show("Seleciona pelo menos um estúdio"); return; }
+            int n = 0;
+            for (Studio st : adicionar.getValue()) {
+                st.setPlano(plano);
+                if (st.getBillingInicio() == null) {
+                    st.setBillingInicio(YearMonth.now(ZoneId.of("Europe/Lisbon")).atDay(1));
+                }
+                studioRepo.save(st);
+                n++;
             }
-            s.setPlano(null);
-            studioRepo.save(s);
-            atualizar();
-            dialog.close();
-            Notification.show("Plano retirado a " + s.getNome() + " — deixa de receber avisos de pagamento")
+            recarregar.run();
+            Notification.show("Plano " + plano.getNome() + " atribuído a " + n + (n == 1 ? " estúdio" : " estúdios"))
                     .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
         });
-        retirar.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY);
+        atribuir.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        HorizontalLayout linhaAdd = new HorizontalLayout(adicionar, atribuir);
+        linhaAdd.setWidthFull();
+        linhaAdd.setAlignItems(FlexComponent.Alignment.BASELINE);
+        linhaAdd.expand(adicionar);
 
-        dialog.add(studioCombo);
-        dialog.getFooter().add(retirar, new Button("Cancelar", e -> dialog.close()), guardar);
+        Span dica = new Span("Mensal por omissão, a começar este mês. Anual, valor personalizado e recibo: "
+                + "em Billing → Estúdios.");
+        dica.getStyle().set("font-size", "12px").set("color", "var(--cf-text-tertiary)");
+
+        recarregar.run();
+        dialog.add(new VerticalLayout(noPlano, vazio, linhaAdd, dica));
+        Button billing = new Button("Abrir Billing", e -> { dialog.close(); getUI().ifPresent(ui -> ui.navigate(BillingView.class)); });
+        billing.addThemeVariants(ButtonVariant.LUMO_TERTIARY);
+        dialog.getFooter().add(billing, new Button("Fechar", e -> dialog.close()));
         dialog.open();
     }
 
