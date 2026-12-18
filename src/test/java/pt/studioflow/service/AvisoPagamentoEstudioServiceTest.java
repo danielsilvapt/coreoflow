@@ -273,4 +273,42 @@ class AvisoPagamentoEstudioServiceTest {
                 .contains("comprovativo de pagamento para eu@exemplo.pt");
         verify(faturaRepo, never()).save(any());
     }
+
+    @Test
+    void situacaoMesMostraEmFaltaAnuidadeEPorPagarPrimeiro() {
+        Studio mensal = studio(false, AGORA.minusMonths(3).atDay(1));
+        mensal.setId(1L); mensal.setNome("B Mensal sem fatura");
+        Studio anual = studio(true, AGORA.minusMonths(2).atDay(1));
+        anual.setId(2L); anual.setNome("A Anual");
+        Studio pago = studio(false, null);
+        pago.setId(3L); pago.setNome("C Pago");
+        Studio semPlano = studio(false, null);
+        semPlano.setId(4L); semPlano.setPlano(null);
+        fatura(anual, AGORA.minusMonths(2), true);
+        fatura(pago, AGORA, false).setEstado(FaturaStudio.Estado.PAGA);
+        when(studioRepo.findAll()).thenReturn(List.of(mensal, anual, pago, semPlano));
+
+        List<AvisoPagamentoEstudioService.LinhaEstudioMes> l = service.situacaoMes(AGORA);
+
+        assertThat(l).extracting(x -> x.studio().getNome())
+                .containsExactly("B Mensal sem fatura", "A Anual", "C Pago");
+        assertThat(l.get(0).emFalta()).isTrue();
+        assertThat(l.get(1).cobertaPorAnuidade(AGORA)).isTrue();
+        assertThat(l.get(2).faturaDoMes(AGORA)).isTrue();
+    }
+
+    @Test
+    void criarFaturasEmFaltaSoCriaAsQueFaltam() {
+        Studio mensal = studio(false, null);
+        mensal.setId(1L);
+        Studio comFatura = studio(false, null);
+        comFatura.setId(2L);
+        fatura(comFatura, AGORA, false);
+        when(studioRepo.findAll()).thenReturn(List.of(mensal, comFatura));
+        when(faturaRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        assertThat(service.criarFaturasEmFalta(AGORA)).isEqualTo(1);
+        ArgumentCaptor<FaturaStudio> c = ArgumentCaptor.forClass(FaturaStudio.class);
+        verify(faturaRepo).save(c.capture());
+        assertThat(c.getValue().getStudio()).isSameAs(mensal);
+    }
 }
