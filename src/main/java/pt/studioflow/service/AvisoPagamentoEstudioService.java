@@ -12,6 +12,8 @@ import pt.studioflow.model.Studio;
 import pt.studioflow.repository.AlunoRepository;
 import pt.studioflow.repository.FaturaStudioRepository;
 import pt.studioflow.repository.ReciboStudioRepository;
+import pt.studioflow.repository.ComprovativoStudioRepository;
+import pt.studioflow.model.ComprovativoStudio;
 import pt.studioflow.model.ReciboStudio;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +51,7 @@ public class AvisoPagamentoEstudioService {
     private final AlunoRepository alunoRepo;
     private final JavaMailSender mailSender;
     private final ReciboStudioRepository reciboRepo;
+    private final ComprovativoStudioRepository comprovativoRepo;
 
     @Value("${app.mail.from:${spring.mail.username}}")
     private String mailFrom;
@@ -78,8 +81,10 @@ public class AvisoPagamentoEstudioService {
 
     public AvisoPagamentoEstudioService(StudioRepository studioRepo, FaturaStudioRepository faturaRepo,
                                         AlunoRepository alunoRepo, JavaMailSender mailSender,
-                                        ReciboStudioRepository reciboRepo) {
+                                        ReciboStudioRepository reciboRepo,
+                                        ComprovativoStudioRepository comprovativoRepo) {
         this.reciboRepo = reciboRepo;
+        this.comprovativoRepo = comprovativoRepo;
         this.studioRepo = studioRepo;
         this.faturaRepo = faturaRepo;
         this.alunoRepo = alunoRepo;
@@ -160,10 +165,53 @@ public class AvisoPagamentoEstudioService {
         return faturaRepo.save(fatura);
     }
 
-    /** Elimina a fatura e o seu recibo. */
+    // ---------------------------------------------------------------- pagamento (comprovativo)
+
+    /**
+     * Marca a fatura como paga na data indicada e, se vier ficheiro, guarda-o como
+     * comprovativo (substitui o anterior).
+     */
+    @Transactional
+    public FaturaStudio registarPagamento(FaturaStudio fatura, LocalDate data, Anexo comprovativo) {
+        fatura.setEstado(FaturaStudio.Estado.PAGA);
+        fatura.setDataPagamento(data != null ? data : LocalDate.now(LISBOA));
+        if (comprovativo != null) return guardarComprovativo(fatura, comprovativo);
+        return faturaRepo.save(fatura);
+    }
+
+    @Transactional
+    public FaturaStudio guardarComprovativo(FaturaStudio fatura, Anexo a) {
+        ComprovativoStudio c = comprovativoRepo.findByFatura(fatura).orElseGet(ComprovativoStudio::new);
+        c.setFatura(fatura);
+        c.setNomeFicheiro(a.nome());
+        c.setTipo(a.tipo());
+        c.setDados(a.dados());
+        c.setCarregadoEm(LocalDateTime.now(LISBOA));
+        comprovativoRepo.save(c);
+        fatura.setComprovativoNome(a.nome());
+        return faturaRepo.save(fatura);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<ComprovativoStudio> obterComprovativo(FaturaStudio fatura) {
+        if (!fatura.temComprovativo() || fatura.getId() == null) return Optional.empty();
+        Optional<ComprovativoStudio> c = comprovativoRepo.findByFatura(fatura);
+        c.ifPresent(x -> x.getDados());
+        return c;
+    }
+
+    @Transactional
+    public FaturaStudio removerComprovativo(FaturaStudio fatura) {
+        comprovativoRepo.findByFatura(fatura).ifPresent(comprovativoRepo::delete);
+        fatura.setComprovativoNome(null);
+        return faturaRepo.save(fatura);
+    }
+
+    /** Elimina a fatura, o seu recibo e o comprovativo. */
     @Transactional
     public void eliminarFatura(FaturaStudio fatura) {
         reciboRepo.findByFatura(fatura).ifPresent(reciboRepo::delete);
+        comprovativoRepo.findByFatura(fatura).ifPresent(comprovativoRepo::delete);
         faturaRepo.deleteById(fatura.getId());
     }
 
