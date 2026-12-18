@@ -62,6 +62,14 @@ public class FaturaStudio {
     @Column(name = "recibo_nome")
     private String reciboNome;
 
+    /** Nome do ficheiro do comprovativo de pagamento (nulo = sem). O conteúdo está em ComprovativoStudio. */
+    @Column(name = "comprovativo_nome")
+    private String comprovativoNome;
+
+    public String getComprovativoNome() { return comprovativoNome; }
+    public void setComprovativoNome(String comprovativoNome) { this.comprovativoNome = comprovativoNome; }
+    public boolean temComprovativo() { return comprovativoNome != null; }
+
     public String getReciboNome() { return reciboNome; }
     public void setReciboNome(String reciboNome) { this.reciboNome = reciboNome; }
     public boolean temReciboFicheiro() { return reciboNome != null; }

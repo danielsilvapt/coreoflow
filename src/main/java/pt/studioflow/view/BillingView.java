@@ -309,28 +309,131 @@ public class BillingView extends VerticalLayout {
         return gridMes;
     }
 
-    /** Pagamento: botão "Marcar paga" (com vencimento) ou "Paga dd/mm/aaaa". */
+    /**
+     * Pagamento: "Marcar paga" (abre a janela com data e comprovativo) e o prazo; se paga,
+     * a data e o comprovativo (📎 para abrir) ou "Anexar comprovativo".
+     */
     private com.vaadin.flow.component.Component celulaPagamento(FaturaStudio f) {
+        return celulaPagamento(f, () -> { });
+    }
+
+    private com.vaadin.flow.component.Component celulaPagamento(FaturaStudio f, Runnable depois) {
+        HorizontalLayout h = new HorizontalLayout();
+        h.setAlignItems(FlexComponent.Alignment.CENTER);
+        h.getStyle().set("gap", "6px");
         if (f.getEstado() == FaturaStudio.Estado.PAGA) {
             Span r = new Span("Recebido " + pt.studioflow.util.DataUtil.formatar(f.getDataPagamento()));
             r.getStyle().set("font-size", "13px").set("color", "#27AE60");
-            return r;
+            h.add(r);
+            if (f.temComprovativo()) {
+                h.add(linkComprovativo(f));
+            } else {
+                Button anexar = new Button("Anexar", VaadinIcon.PAPERCLIP.create(),
+                        e -> abrirPagamento(f, depois));
+                anexar.getElement().setAttribute("title", "Anexar o comprovativo de pagamento");
+                anexar.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY_INLINE);
+                anexar.getStyle().set("font-size", "12px");
+                h.add(anexar);
+            }
+            return h;
         }
-        Button pagar = new Button("Marcar paga", VaadinIcon.CHECK.create(), e -> {
-            f.setEstado(FaturaStudio.Estado.PAGA);
-            f.setDataPagamento(LocalDate.now(LISBOA));
-            faturaRepo.save(f);
-            atualizar();
-            Notification.show(f.getStudio().getNome() + ": " + periodo(f) + " paga")
-                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
-        });
+        Button pagar = new Button("Marcar paga", VaadinIcon.CHECK.create(), e -> abrirPagamento(f, depois));
         pagar.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_SUCCESS);
         boolean atrasada = f.getDataVencimento() != null && f.getDataVencimento().isBefore(LocalDate.now(LISBOA));
         Span venc = new Span((atrasada ? "Venceu " : "Vence ") + pt.studioflow.util.DataUtil.formatar(f.getDataVencimento()));
         venc.getStyle().set("font-size", "12px").set("color", atrasada ? "#C62828" : "var(--cf-text-tertiary)");
-        HorizontalLayout h = new HorizontalLayout(pagar, venc);
-        h.setAlignItems(FlexComponent.Alignment.CENTER);
+        h.add(pagar, venc);
         return h;
+    }
+
+    /** 📎 que descarrega o comprovativo de pagamento. */
+    private com.vaadin.flow.component.html.Anchor linkComprovativo(FaturaStudio f) {
+        com.vaadin.flow.component.html.Anchor link = new com.vaadin.flow.component.html.Anchor(
+                new com.vaadin.flow.server.StreamResource(f.getComprovativoNome(), () -> new java.io.ByteArrayInputStream(
+                        avisoPagamento.obterComprovativo(f).map(c -> c.getDados()).orElse(new byte[0]))), "");
+        link.getElement().setAttribute("download", true);
+        link.getElement().setAttribute("title", "Comprovativo: " + f.getComprovativoNome());
+        link.add(VaadinIcon.PAPERCLIP.create());
+        link.getStyle().set("color", "#27AE60");
+        return link;
+    }
+
+    /**
+     * Registar o pagamento: data (hoje por omissão) e comprovativo opcional. Numa fatura
+     * já paga serve para anexar/substituir/remover o comprovativo.
+     */
+    private void abrirPagamento(FaturaStudio f, Runnable depois) {
+        boolean jaPaga = f.getEstado() == FaturaStudio.Estado.PAGA;
+        Dialog d = new Dialog();
+        d.setHeaderTitle((jaPaga ? "Comprovativo — " : "Pagamento — ") + f.getStudio().getNome());
+        d.setWidth("480px");
+
+        Span resumo = new Span(periodo(f) + " · " + String.format("%.2f €", f.getValor()));
+        resumo.getStyle().set("font-weight", "600");
+
+        DatePicker data = new DatePicker("Data do pagamento");
+        data.setLocale(new Locale("pt", "PT"));
+        data.setValue(f.getDataPagamento() != null ? f.getDataPagamento() : LocalDate.now(LISBOA));
+        data.setMax(LocalDate.now(LISBOA));
+        data.setWidthFull();
+
+        AvisoPagamentoEstudioService.Anexo[] anexo = new AvisoPagamentoEstudioService.Anexo[1];
+        com.vaadin.flow.component.upload.receivers.MemoryBuffer buffer =
+                new com.vaadin.flow.component.upload.receivers.MemoryBuffer();
+        com.vaadin.flow.component.upload.Upload upload = new com.vaadin.flow.component.upload.Upload(buffer);
+        upload.setAcceptedFileTypes("application/pdf", ".pdf", "image/png", "image/jpeg", ".png", ".jpg", ".jpeg");
+        upload.setMaxFiles(1);
+        upload.setUploadButton(new Button("Escolher ficheiro", VaadinIcon.UPLOAD.create()));
+        upload.setMaxFileSize(10 * 1024 * 1024);
+        upload.setDropLabel(new Span(f.temComprovativo()
+                ? "Largue aqui outro ficheiro para substituir o comprovativo"
+                : "Largue aqui o comprovativo (PDF ou imagem, opcional)"));
+        upload.addSucceededListener(e -> {
+            try {
+                anexo[0] = new AvisoPagamentoEstudioService.Anexo(e.getFileName(), e.getMIMEType(),
+                        buffer.getInputStream().readAllBytes());
+            } catch (java.io.IOException ex) {
+                Notification.show("Falha ao ler o ficheiro").addThemeVariants(NotificationVariant.LUMO_ERROR);
+            }
+        });
+        upload.addFileRemovedListener(e -> anexo[0] = null);
+        upload.addFileRejectedListener(e -> Notification.show(e.getErrorMessage())
+                .addThemeVariants(NotificationVariant.LUMO_ERROR));
+
+        VerticalLayout conteudo = new VerticalLayout(resumo, data, upload);
+        conteudo.setPadding(false);
+        if (f.temComprovativo()) {
+            HorizontalLayout atual = new HorizontalLayout(linkComprovativo(f), new Span(f.getComprovativoNome()));
+            atual.setAlignItems(FlexComponent.Alignment.CENTER);
+            Button remover = new Button("Remover", e -> {
+                avisoPagamento.removerComprovativo(f);
+                d.close();
+                atualizar();
+                depois.run();
+                Notification.show("Comprovativo removido").addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+            });
+            remover.addThemeVariants(ButtonVariant.LUMO_ERROR, ButtonVariant.LUMO_TERTIARY_INLINE, ButtonVariant.LUMO_SMALL);
+            atual.add(remover);
+            conteudo.addComponentAtIndex(1, atual);
+        }
+        d.add(conteudo);
+
+        Button guardar = new Button(jaPaga ? "Guardar" : "Marcar paga", VaadinIcon.CHECK.create(), e -> {
+            if (data.getValue() == null) {
+                Notification.show("Indique a data do pagamento").addThemeVariants(NotificationVariant.LUMO_ERROR);
+                return;
+            }
+            avisoPagamento.registarPagamento(f, data.getValue(), anexo[0]);
+            d.close();
+            atualizar();
+            depois.run();
+            Notification.show(f.getStudio().getNome() + ": " + periodo(f) + " paga"
+                    + (anexo[0] != null ? ", com comprovativo" : ""))
+                    .addThemeVariants(NotificationVariant.LUMO_SUCCESS);
+        });
+        guardar.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SUCCESS);
+        d.getFooter().add(new Button("Cancelar", e -> d.close()), guardar);
+        d.open();
     }
 
     /** Menu ⋮ de uma linha: ações da fatura (se houver) e do estúdio. */
@@ -345,6 +448,7 @@ public class BillingView extends VerticalLayout {
             sub.addItem("Editar fatura", e -> abrirEditor(f));
             if (f.getAvisoEnviadoEm() != null) sub.addItem("Reenviar aviso", e -> confirmarEnvioAviso(f));
             if (f.getEstado() == FaturaStudio.Estado.PAGA) {
+                sub.addItem(f.temComprovativo() ? "Comprovativo…" : "Anexar comprovativo", e -> abrirPagamento(f, () -> { }));
                 sub.addItem("Desmarcar paga", e -> {
                     f.setEstado(FaturaStudio.Estado.PENDENTE);
                     f.setDataPagamento(null);
@@ -517,6 +621,7 @@ public class BillingView extends VerticalLayout {
         com.vaadin.flow.component.upload.Upload upload = new com.vaadin.flow.component.upload.Upload(buffer);
         upload.setAcceptedFileTypes("application/pdf", ".pdf", "image/png", "image/jpeg", ".png", ".jpg", ".jpeg");
         upload.setMaxFiles(1);
+        upload.setUploadButton(new Button("Escolher ficheiro", VaadinIcon.UPLOAD.create()));
         upload.setMaxFileSize(10 * 1024 * 1024);
         upload.setDropLabel(new Span("Largue aqui o PDF do recibo (máx. 10 MB)"));
         upload.addSucceededListener(e -> {
@@ -729,9 +834,14 @@ public class BillingView extends VerticalLayout {
         }).setHeader("Situação").setAutoWidth(true);
         g.addColumn(l -> l.fatura() != null && l.inicioDaFatura() ? String.format("%.2f €", l.fatura().getValor()) : "")
                 .setHeader("Valor").setAutoWidth(true);
-        g.addColumn(l -> l.fatura() != null && l.inicioDaFatura() && l.fatura().getDataPagamento() != null
-                ? pt.studioflow.util.DataUtil.formatar(l.fatura().getDataPagamento()) : "")
-                .setHeader("Paga em").setAutoWidth(true);
+        g.addComponentColumn(l -> {
+            if (l.fatura() == null || !l.inicioDaFatura() || l.fatura().getDataPagamento() == null) return new Span("");
+            HorizontalLayout h = new HorizontalLayout(new Span(pt.studioflow.util.DataUtil.formatar(l.fatura().getDataPagamento())));
+            h.setAlignItems(FlexComponent.Alignment.CENTER);
+            h.getStyle().set("gap", "6px");
+            if (l.fatura().temComprovativo()) h.add(linkComprovativo(l.fatura()));
+            return h;
+        }).setHeader("Paga em").setAutoWidth(true);
         g.addColumn(l -> l.fatura() != null && l.inicioDaFatura() && l.fatura().getAvisoEnviadoEm() != null
                 ? pt.studioflow.util.DataUtil.formatar(l.fatura().getAvisoEnviadoEm().toLocalDate()) : "")
                 .setHeader("Aviso").setAutoWidth(true);
@@ -743,13 +853,7 @@ public class BillingView extends VerticalLayout {
             FaturaStudio f = l.fatura();
             if (f != null && l.inicioDaFatura()) {
                 if (f.getEstado() != FaturaStudio.Estado.PAGA) {
-                    h.add(iconButton(VaadinIcon.CHECK, "Marcar paga", () -> {
-                        f.setEstado(FaturaStudio.Estado.PAGA);
-                        f.setDataPagamento(LocalDate.now(LISBOA));
-                        faturaRepo.save(f);
-                        recarregar.run();
-                        atualizar();
-                    }));
+                    h.add(iconButton(VaadinIcon.CHECK, "Marcar paga", () -> abrirPagamento(f, recarregar)));
                 }
                 h.add(iconButton(VaadinIcon.EDIT, "Editar fatura", () -> abrirEditor(f, () -> { recarregar.run(); })));
             } else if (f == null && st.getPlano() != null) {
@@ -1001,6 +1105,7 @@ public class BillingView extends VerticalLayout {
         com.vaadin.flow.component.upload.Upload upload = new com.vaadin.flow.component.upload.Upload(buffer);
         upload.setAcceptedFileTypes("application/pdf", ".pdf", "image/png", "image/jpeg", ".png", ".jpg", ".jpeg");
         upload.setMaxFiles(1);
+        upload.setUploadButton(new Button("Escolher ficheiro", VaadinIcon.UPLOAD.create()));
         upload.setMaxFileSize(10 * 1024 * 1024);
         upload.setDropLabel(new Span("Recibo de teste (opcional, não é gravado)"));
         upload.addSucceededListener(e -> {
