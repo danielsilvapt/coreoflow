@@ -525,6 +525,23 @@ public class SuperAdminDashboardView extends VerticalLayout {
         }
 
         // 10. Novidades em rascunho
+        // Estúdios que estão a ver o aviso de pagamento em atraso na app
+        List<AvisoPagamentoEstudioService.SituacaoConta> avisos = new ArrayList<>();
+        List<String> comAviso = seguro(() -> studios.stream().filter(Studio::isAtivo).map(st -> {
+                    var sc = avisoPagamentoRef.situacaoConta(st);
+                    if (!sc.aviso()) return null;
+                    avisos.add(sc);
+                    return st.getNome() + " (" + sc.diasAtraso() + " dias"
+                            + (sc.suspendeEm() != null ? ", suspende a " + pt.studioflow.util.DataUtil.formatar(sc.suspendeEm()) : "")
+                            + ")";
+                }).filter(Objects::nonNull).toList(), List.of());
+        if (!comAviso.isEmpty()) {
+            tarefas.add(new Tarefa(VaadinIcon.WARNING, "warning",
+                    plural(comAviso.size(), "estúdio a ver o aviso de atraso", "estúdios a ver o aviso de atraso"),
+                    String.join(", ", comAviso),
+                    euros(avisos.stream().mapToDouble(sc -> sc.fatura().getValor()).sum()), "admin/billing"));
+        }
+
         // Estúdios suspensos por falta de pagamento
         List<Studio> suspensos = seguro(() -> studios.stream().filter(Studio::isAtivo)
                 .filter(st -> avisoPagamentoRef.situacaoConta(st).suspensa()).toList(), List.of());
